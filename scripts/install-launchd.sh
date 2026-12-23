@@ -1,0 +1,51 @@
+#!/bin/bash
+# Installs or updates repo-pace as a launchd agent on macOS. It starts at login and restarts after a crash.
+set -euo pipefail
+label=io.github.tupe12334.repo-pace
+root=$(cd "$(dirname "$0")/.." && pwd)
+port=${PORT:-4870}
+plist=$HOME/Library/LaunchAgents/$label.plist
+log=$HOME/Library/Logs/repo-pace.log
+domain=gui/$(id -u)
+
+export PATH=/opt/homebrew/bin:/usr/local/bin:$PATH
+node=$(command -v node)
+gh auth token >/dev/null || { echo "Run 'gh auth login' first." >&2; exit 1; }
+
+cd "$root"
+pnpm install --frozen-lockfile --prod
+
+launchctl bootout "$domain/$label" 2>/dev/null || true
+for _ in $(seq 20); do launchctl print "$domain/$label" >/dev/null 2>&1 || break; sleep 0.5; done
+if lsof -nP -iTCP:"$port" -sTCP:LISTEN; then echo "Port $port is in use." >&2; exit 1; fi
+
+cat > "$plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>$label</string>
+  <key>ProgramArguments</key><array>
+    <string>$node</string>
+    <string>--disable-warning=ExperimentalWarning</string>
+    <string>$root/src/server.ts</string>
+  </array>
+  <key>WorkingDirectory</key><string>$root</string>
+  <key>EnvironmentVariables</key><dict>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>PORT</key><string>$port</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>StandardOutPath</key><string>$log</string>
+  <key>StandardErrorPath</key><string>$log</string>
+</dict></plist>
+PLIST
+launchctl bootstrap "$domain" "$plist"
+
+for _ in $(seq 30); do
+  if curl -fsS "http://localhost:$port/api/dashboard" >/dev/null 2>&1; then echo "Running: http://localhost:$port"; exit 0; fi
+  sleep 1
+done
+echo "The server did not answer. Read $log" >&2
+exit 1

@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Repo pace</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='%232a78d6'/><path d='M3 11l3-4 3 2 4-5' stroke='white' stroke-width='2' fill='none'/></svg>">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/vendor/chart.js" defer></script>
+  <script src="/app.js" type="module"></script>
+</head>
+<body>
+  <header>
+    <h1>Repo pace</h1>
+    <p id="sync-state"></p>
+    <div id="quotas" role="group" aria-label="GitHub quota for all your tools"></div>
+    <button id="sync">Sync now</button>
+    <button id="choose" class="primary">Choose repos</button>
+  </header>
+
+  <div id="ticker" class="live-only" hidden>
+    <button id="ticker-pause" aria-pressed="false">Pause</button>
+    <div class="ticker-view"><div id="ticker-track"></div></div>
+  </div>
+
+  <main>
+    <section id="empty" class="card" hidden>
+      <h2>No repos yet</h2>
+      <p>Choose the repos to track. The first sync gets two years of pull requests.</p>
+      <button class="primary" id="choose-empty">Choose repos</button>
+    </section>
+
+    <div id="content" hidden>
+      <div class="filters" role="group" aria-label="Filters">
+        <label>Period
+          <select id="window">
+            <option value="1h">Last hour</option>
+            <option value="24h">Last 24 hours</option>
+            <option value="7d">Last 7 days</option>
+            <option value="30d">Last 30 days</option>
+            <option value="last">Last…</option>
+            <option value="range">From – to…</option>
+          </select>
+        </label>
+        <div id="span-last" class="span" hidden>
+          <input id="last-count" type="number" min="1" step="1" aria-label="How many">
+          <select id="last-unit" aria-label="Unit">
+            <option value="minute">minutes</option>
+            <option value="hour">hours</option>
+            <option value="day">days</option>
+            <option value="week">weeks</option>
+          </select>
+        </div>
+        <div id="span-range" class="span" hidden>
+          <label>From <input id="from" type="datetime-local"></label>
+          <label>To <input id="to" type="datetime-local" title="Empty means now"></label>
+        </div>
+        <button id="live-toggle" aria-pressed="false">Live: off</button>
+        <label>Stale after
+          <select id="stale">
+            <option value="1">1 day</option>
+            <option value="3">3 days</option>
+            <option value="7">7 days</option>
+            <option value="14">14 days</option>
+            <option value="30">30 days</option>
+          </select>
+        </label>
+        <label>Repos
+          <input id="filter" type="search" list="filter-options" placeholder="my-org/*, me/tool-*" autocomplete="off" spellcheck="false">
+          <datalist id="filter-options"></datalist>
+        </label>
+        <p id="span-error" class="bad" role="alert" hidden></p>
+        <div id="chips" role="group" aria-label="Pattern filters"></div>
+      </div>
+
+      <section class="tiles" id="tiles" aria-label="Summary"></section>
+
+      <section class="card" aria-labelledby="focus-title">
+        <div class="card-head"><h2 id="focus-title">Focus</h2><button id="edit-areas">Edit areas</button></div>
+        <p id="focus-verdict"></p>
+        <div id="focus-body">
+          <div id="focus-bar"></div>
+          <div class="focus-grid">
+            <div class="scroll"><table id="focus-table"></table></div>
+            <div>
+              <h3 id="focus-chart-title"></h3>
+              <div class="plot focus-plot"><canvas id="focus-chart" role="img" aria-label="PRs worked on over time, for each area. The table holds the totals."></canvas></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="line-title">
+        <h2 id="line-title">Production line</h2>
+        <p id="verdict"></p>
+        <div id="line"></div>
+        <h3>Biggest queues</h3>
+        <ol id="places"></ol>
+      </section>
+
+      <div class="market">
+      <section class="card">
+        <div class="card-head live-only">
+          <h2>Pace</h2>
+          <p id="pace-now"></p>
+        </div>
+        <div class="plot pace live-only"><canvas id="pace" role="img" aria-label="Merged pull requests per hour over time"></canvas></div>
+        <div class="card-head">
+          <h2 id="chart-title">Opened and merged PRs</h2>
+          <div class="legend"><span><i class="s1"></i>Merged</span><span><i class="s2"></i>Opened</span></div>
+        </div>
+        <div class="plot"><canvas id="chart" role="img" aria-label="Opened and merged pull requests. The table below holds the values."></canvas></div>
+        <details><summary>Show as table</summary><div class="scroll"><table id="chart-table"></table></div></details>
+      </section>
+      <section class="card tape live-only">
+        <h2>Live tape</h2>
+        <ol id="tape"></ol>
+      </section>
+      </div>
+
+      <section class="card" aria-labelledby="quota-title">
+        <div class="card-head">
+          <h2 id="quota-title">GitHub quota used by all your tools</h2>
+          <div class="legend"><span><i class="s1"></i>GraphQL</span><span><i class="s2"></i>REST</span><span><i class="limit"></i>Switch point, 80%</span></div>
+        </div>
+        <p id="quota-verdict"></p>
+        <div class="plot quota-plot"><canvas id="quota-chart" role="img" aria-label="Percent of each GitHub quota used over time. The table below holds the values."></canvas></div>
+        <details><summary>Show as table</summary><div class="scroll"><table id="quota-table"></table></div></details>
+      </section>
+
+      <section class="card">
+        <h2 id="repos-title">Repos</h2>
+        <div class="scroll"><table id="repos"></table></div>
+        <button id="more" hidden></button>
+      </section>
+
+      <section class="card" id="pr-card">
+        <div class="card-head"><h2 id="stale-title">Stale PRs</h2><button id="show-stale" hidden>Show stale PRs</button></div>
+        <div class="scroll"><table id="stale-table"></table></div>
+      </section>
+    </div>
+  </main>
+
+  <dialog id="picker" aria-labelledby="picker-title">
+    <div class="card-head">
+      <h2 id="picker-title">Choose repos</h2>
+      <button id="picker-close">Done</button>
+    </div>
+    <label class="search">Search, or type owner/repo or a pattern such as my-org/*
+      <input id="search" type="search" autocomplete="off" spellcheck="false">
+    </label>
+    <p id="picker-state" role="status"></p>
+    <ul id="picker-list"></ul>
+  </dialog>
+
+  <dialog id="areas" aria-labelledby="areas-title">
+    <div class="card-head"><h2 id="areas-title">Edit areas</h2><button id="areas-close">Cancel</button></div>
+    <p class="sub">The best way is a GitHub topic. Give a repo the topic <code>focus-social</code>, and it goes to the area Social. New areas appear by themselves.</p>
+    <p class="sub">For repos without such a topic, write rules here with commas between them: <code>owner/repo</code>, <code>owner/name-*</code> or <code>topic:name</code>. The most exact rule wins.</p>
+    <form id="areas-form">
+      <div id="areas-rows"></div>
+      <button type="button" id="areas-add">Add area</button>
+      <p id="areas-state" role="alert" class="bad"></p>
+      <p id="areas-topics" class="sub"></p>
+      <p id="areas-rest" class="sub"></p>
+      <button class="primary">Save</button>
+    </form>
+  </dialog>
+</body>
+</html>

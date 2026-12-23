@@ -1,0 +1,141 @@
+# repo-pace
+
+A dashboard that shows how fast your GitHub repos move, and where the work gets stuck. You run it yourself, and your data stays on your machine.
+
+- **Speed:** merged PRs per hour, opened PRs, and median time to merge. Each value has a comparison with the period before.
+- **Stuck work:** open PRs with no activity for 1 to 30 days, oldest first, with links.
+- **Production line:** where each open PR waits: CI, review, merge, or rework. The longest queue has the bottleneck mark.
+- **Machine state per repo:** Speeding up, Running, Slowing, Stopped or Idle.
+
+Select repos with **Choose repos**. Type `owner/repo` to add a repo that is not in your list.
+
+Patterns work in two places:
+
+- **Choose repos:** type `my-org/*` or `me/tool-*` to track all matching repos. New matching repos appear within 30 minutes. Archived repos are not included.
+- **Repos filter:** type one or more patterns, separated by commas. All numbers, the chart and the lists then use only these repos. Each tracked pattern also has a button.
+
+In the filter, `owner/repo` is an exact name, and a word without `/` matches a part of the name.
+
+## Focus
+
+The page groups repos in areas, and shows which share of the work each area gets.
+
+**With GitHub topics (best):** give a repo a topic that starts with `focus-`. The app makes the area from the topic, so there is nothing to set up in the app.
+
+```sh
+gh repo edit owner/repo --add-topic focus-social     # area "Social"
+```
+
+The app reads topics every 30 minutes, or at once after **Sync now**. It reads them only for repos in your own list.
+
+**With rules:** click **Edit areas** for repos without such a topic. A rule is `owner/repo`, `owner/name-*` or `topic:name`.
+
+The first match wins: a `focus-` topic, the exact repo name, `topic:name`, then the most exact pattern.
+The share of an area is its part of all PRs that opened, merged or closed in the period. Each PR counts once.
+Click an area to filter the page, or type `area:Coding` in the filter.
+
+## Stale graph
+
+GitHub gives only the last update of a PR. So the app reads the timeline of each PR that lived for a day or longer once, and records activity after that.
+Until this first read is complete, the graph can show too many stale PRs in the past.
+
+## Production line
+
+An open PR waits at one station. The first match in this list wins:
+
+1. **In work:** the PR is a draft.
+2. **Rework:** the PR has a conflict, a failed check, or requested changes.
+3. **CI:** checks run now.
+4. **Review:** a review is required.
+5. **Ready to merge:** nothing above blocks the merge.
+
+The bottleneck is the station with the most waiting PRs. Drafts do not count. An inspection of all open PRs runs every 3 minutes at most.
+The wait starts when the app sees the PR move. For the first look, it starts at the last activity.
+
+## Time span
+
+Choose a preset, **Last…** for any number of minutes, hours, days or weeks, or **From – to…** for exact times. An empty **To** means now.
+The start can be one year ago at most. The app keeps two years, because it compares each period with the same length of time before it.
+
+## Live view
+
+**Live** is off by default. Use the **Live** button to turn it on, for a period of 24 hours or less that ends now.
+
+The page then works like a stock market screen:
+
+- **Ticker:** the busiest repos, with PRs per hour and the change from the period before.
+- **Pace line:** merged PRs per hour over time. It is green when the pace went up, and red when it went down.
+- **Live tape:** each PR that opens, merges or closes. New rows flash.
+
+## GitHub quota
+
+GitHub gives 5,000 points per hour, and all your tools share them. The app protects them:
+
+- One request checks 100 repos for changes. Only changed repos get a full read.
+- The app checks every 30 seconds while the live view is on and visible, and every 5 minutes at other times.
+- Live checks use at most 600 points per hour. When checks cost more, the time between them grows. The first sync of a new repo and the read of old timelines are extra, and occur once. The repo list is also extra, about 40 points per hour.
+- The app uses GraphQL first. When fewer than 1,000 GraphQL points remain, it switches to REST. After the reset, it goes back.
+- With REST, the app asks only for changes, and GitHub does not count an answer without changes. CI and conflict states wait for GraphQL.
+- The app waits when both quotas are low, or when GitHub asks it to wait. It starts again at the time that GitHub gives.
+
+The two meters at the top show what is left for all your tools. GitHub counts GraphQL and REST separately. The graph **GitHub quota used by all your tools** shows both over time, and warns when a quota runs out before its reset. It has data from the time that version 0.6.0 started.
+
+## Run
+
+You need a GitHub token that can read your repos. The app only reads from GitHub.
+
+### With Docker
+
+```sh
+docker build -t repo-pace .
+docker run -d --name repo-pace --restart unless-stopped \
+  -e GITHUB_TOKEN="$(gh auth token)" \
+  -p 127.0.0.1:4870:4870 -v repo-pace:/data repo-pace
+```
+
+Then open http://localhost:4870 and click **Choose repos**.
+
+### With Node
+
+You need Node 22.18 or newer, pnpm, and a `gh` login or `GITHUB_TOKEN`.
+
+```sh
+pnpm install
+pnpm start        # http://localhost:4870
+pnpm test
+pnpm typecheck
+```
+
+### As a service on a Mac
+
+```sh
+scripts/install-launchd.sh
+```
+
+The script starts the server at login and restarts it after a crash. To update, run `git pull`, then run the script again.
+The log is `~/Library/Logs/repo-pace.log`.
+
+## Security
+
+The page has no login, and it shows data from your private repos. By default, only your own machine can open it.
+Do not open the port to a network. For access from other devices, use a proxy with a login, and add its host name to `ALLOWED_HOSTS`.
+
+## How it works
+
+- The server reads PRs from the GitHub GraphQL API and keeps them in SQLite. It pushes a message to the page when data changes.
+- The first sync gets two years of PRs and all open PRs. Later syncs check 100 repos per request, and read only the repos and PRs that changed.
+- The GitHub token stays in the server. The browser never gets it.
+
+| Variable | Default | Use |
+|---|---|---|
+| `PORT` | `4870` | HTTP port |
+| `HOST` | `127.0.0.1` | Listen address. See Security |
+| `LIVE_SECONDS` | `30` | Shortest time between checks while the live view is on and visible |
+| `HOURLY_BUDGET` | `600` | Most GitHub points per hour for live checks |
+| `DB_PATH` | `~/.local/share/repo-pace/repo-pace.db` | Database file |
+| `ALLOWED_HOSTS` | none | More host names, comma-separated, for a proxy such as `tailscale serve` |
+| `GITHUB_TOKEN` | from `gh auth token` | GitHub token |
+
+## License
+
+MIT
