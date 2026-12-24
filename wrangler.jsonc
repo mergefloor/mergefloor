@@ -16,5 +16,5 @@
   ],
   // The secrets are APP_CLIENT_SECRET, APP_PRIVATE_KEY, APP_WEBHOOK_SECRET, SESSION_SECRET and ALLOWED_ACCOUNTS.
   "vars": { "APP_ID": "6370943", "APP_SLUG": "mergefloor", "APP_CLIENT_ID": "Iv23liTklsP7OLmOcUDH" },
-  "observability": { "enabled": true }
+  "observability": { "enabled": true, "traces": { "enabled": true } }
 }

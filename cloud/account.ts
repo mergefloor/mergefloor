@@ -7,9 +7,9 @@ import { readPath } from '../src/path.ts'
 import type { Quotas } from '../src/quota.ts'
 import { MINUTE } from '../src/span.ts'
 import { createBlockStore, type BlockStore } from './block-store.ts'
-import type { Env } from './env.ts'
+import { isAllowed, type Env } from './env.ts'
 import { GitHubError, installationToken, installedRepos, reposOf } from './github-app.ts'
-import { countRows, createStepper } from './stepper.ts'
+import { createStepper } from './stepper.ts'
 
 /** How long the app remembers which repos a person can see. A person who loses access keeps it for this time at most. */
 const ACCESS_MS = 10 * MINUTE
@@ -25,6 +25,10 @@ export interface Change { repo?: string; inspect?: boolean; repos?: boolean; /**
 
 const json = (body: unknown, status = 200): Answer => ({ status, body: JSON.stringify(body) })
 const DENIED = json({ error: 'You have no access to this account' }, 403)
+
+const LIMIT = json({ error: 'This account used its free limit for today. It works again at 00:00 UTC.' }, 429)
+/** The rows that a sleeping object reads when it wakes up go into the count of the day this often. */
+const COUNT_MS = 10 * MINUTE
 
 /** An issue link such as https://github.com/owner/repo/issues/1 gives `owner/repo`. */
 const repoOfIssue = (url: string) => URL.parse(url)?.pathname.split('/').slice(1, 3).join('/') ?? ''
@@ -48,8 +52,9 @@ export class Account extends DurableObject<Env> {
   }
 
   /** Starts the first read. A second call changes nothing. */
-  async begin(installation: number): Promise<void> {
+  async begin(installation: number, account: string): Promise<void> {
     this.store.doc.set('installation', installation)
+    this.store.doc.set('account', account)
     this.store.flush()
     if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now())
   }
@@ -95,6 +100,7 @@ export class Account extends DurableObject<Env> {
     const canSee = (repo: string) => visible.has(repo)
     // Everything below must come from the repos that this person can see.
     const { prs, activity, issueLinks } = this.store.read(since, canSee)
+    if (now - this.store.rowsOf(now).at > COUNT_MS) this.store.countRows(now)
     const answer = {
       ...buildDashboard({
         repos: this.store.repos().filter((r) => canSee(r.name)),
@@ -133,6 +139,7 @@ export class Account extends DurableObject<Env> {
     if (!await this.reposFor(person)) return DENIED
     const areas = readAreas(input)
     if (typeof areas === 'string') return json({ error: areas }, 400)
+    if (this.store.isOverLimit(Date.now())) return LIMIT
     this.store.doc.set(`areas:${person.userId}`, areas)
     this.store.flush()
     return json(areas)
@@ -142,6 +149,7 @@ export class Account extends DurableObject<Env> {
   async refresh(person: Person): Promise<Answer> {
     if (!await this.reposFor(person)) return DENIED
     const now = Date.now()
+    if (this.store.isOverLimit(now)) return LIMIT
     if (now - (this.store.doc.get<number>('refreshedAt') ?? 0) < REFRESH_MS) return json({}, 202)
     this.store.doc.set('refreshedAt', now)
     // Ask GitHub again what this person can see. The others keep their answer until it is old.
@@ -162,7 +170,7 @@ export class Account extends DurableObject<Env> {
     if (access) for (const user of this.store.doc.keys('access:')) this.store.doc.remove(`access:${user}`)
     this.store.flush()
     const next = await this.ctx.storage.getAlarm()
-    const soon = Date.now() + WEBHOOK_WAIT_MS
+    const soon = Date.now() + Number(this.env.WEBHOOK_WAIT_MS ?? WEBHOOK_WAIT_MS)
     if ((next === null || next > soon) && !this.status(Date.now()).pausedUntil) await this.ctx.storage.setAlarm(soon)
   }
 
@@ -177,7 +185,9 @@ export class Account extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
-    if (this.store.doc.get('installation') === null) return
+    const account = this.store.doc.get<string>('account')
+    // An account that is not allowed any more makes no reads. Its next sign-in or webhook can start them again.
+    if (this.store.doc.get('installation') === null || account === null || !isAllowed(this.env, account)) return
     try {
       await this.token()
     } catch (e) {
@@ -202,7 +212,7 @@ export class Account extends DurableObject<Env> {
 
   /** The rows that this account used today. The tests check them. */
   rowsToday() {
-    countRows(this.store, Date.now())
-    return this.store.doc.get<{ day: number; read: number; written: number }>('rows')
+    this.store.flush()
+    return this.store.rowsOf(Date.now())
   }
 }

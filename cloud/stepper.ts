@@ -16,9 +16,9 @@ const FULL_INSPECT_MS = 30 * MINUTE
 const REPO_LIST_MS = 6 * HOUR
 const QUOTA_SAMPLE_MS = 5 * MINUTE
 const NEXT_STEP_MS = 1000
-/** All customers share 100,000 written rows and 5 million read rows for each day. One customer can use this many. */
-export const DAILY_WRITES = 15_000
-export const DAILY_READS = 500_000
+/** A changed repo has one or two pages. One with more goes back to the first read, which can stop and go on. */
+const CHANGE_PAGES = 3
+class TooManyPages extends Error {}
 
 interface Page { phase: 'open' | 'all'; cursor: string | null; newest: number | null }
 
@@ -26,19 +26,6 @@ export interface StepperDeps {
   store: BlockStore
   github: GitHub
   listRepos: () => Promise<{ name: string; topics: string[] }[]>
-}
-
-/** Adds the rows of this run to the count of the day. Returns true when the account used its part of the day. */
-export function countRows(store: BlockStore, now: number): boolean {
-  const day = Math.floor(now / DAY)
-  const old = store.doc.get<{ day: number; read: number; written: number }>('rows')
-  const { read, written } = store.usage
-  // The write of this count is not in it yet, so add one row.
-  const rows = { day, read: (old?.day === day ? old.read : 0) + read, written: (old?.day === day ? old.written : 0) + written + 1 }
-  store.usage.read = 0
-  store.usage.written = 0
-  store.doc.set('rows', rows)
-  return rows.written >= DAILY_WRITES || rows.read >= DAILY_READS
 }
 
 export function createStepper({ store, github, listRepos }: StepperDeps) {
@@ -51,6 +38,18 @@ export function createStepper({ store, github, listRepos }: StepperDeps) {
     return true
   }
   const age = (key: string, now: number) => now - (state.get<number>(key) ?? 0)
+
+  /** The same client, but it stops after `CHANGE_PAGES` pages, so a step never passes its requests. */
+  const shortReads = (): GitHub => {
+    let pages = 0
+    return {
+      ...github,
+      async prPage(...request) {
+        if (++pages > CHANGE_PAGES) throw new TooManyPages()
+        return github.prPage(...request)
+      },
+    }
+  }
 
   /** Reads the pages of a repo without a watermark. Returns false when the budget ends first. */
   async function firstSync(name: string): Promise<boolean> {
@@ -99,10 +98,17 @@ export function createStepper({ store, github, listRepos }: StepperDeps) {
         state.remove(`dirty:${name}`)
         continue
       }
-      if (!take(3)) return true
+      if (!take(CHANGE_PAGES)) return true
       // Remove the mark first. A webhook during the read then sets it again.
       state.remove(`dirty:${name}`)
-      await guarded(name, () => syncRepo(github, store, repo))
+      await guarded(name, async () => {
+        try {
+          await syncRepo(shortReads(), store, repo)
+        } catch (e) {
+          if (!(e instanceof TooManyPages)) throw e
+          store.readAgain(name)
+        }
+      })
     }
     for (const repo of repos.values()) {
       if (repo.watermark !== null || repo.error) continue
@@ -154,7 +160,8 @@ export function createStepper({ store, github, listRepos }: StepperDeps) {
           store.saveQuotas(now, quotas)
           state.set('sampledAt', now)
         }
-        if (github.way() === null) wait = github.resumesAt() - now
+        // The REST way needs one request for each repo, which is too much for one step. So this waits for GraphQL.
+        if (github.way() !== 'graphql') wait = quotas.graphql.resetAt - now
         else if (!await work(now)) wait = state.get('inspect') ? INSPECT_MS : CHECK_MS
         state.remove('failures')
       } catch (e) {
@@ -166,7 +173,7 @@ export function createStepper({ store, github, listRepos }: StepperDeps) {
       state.set('steppedAt', now)
       store.flush()
       // Stop until midnight UTC, so one customer cannot use up the day of the others.
-      if (countRows(store, now)) wait = Math.max(wait, (Math.floor(now / DAY) + 1) * DAY - now + MINUTE)
+      if (store.isOverLimit(now)) wait = Math.max(wait, (Math.floor(now / DAY) + 1) * DAY - now + MINUTE)
       state.set('nextAt', now + Math.max(NEXT_STEP_MS, wait))
       store.flush()
       return now + Math.max(NEXT_STEP_MS, wait)

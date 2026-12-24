@@ -4,6 +4,8 @@ import type { Env } from './env.ts'
 
 const API = 'https://api.github.com'
 const PAGE = 100
+/** Each `GitHubError` starts like this. */
+export const GITHUB_ERROR = /^GitHub answered/
 
 export class GitHubError extends Error {
   status: number
@@ -19,7 +21,11 @@ export async function github<T>(path: string, token: string, init: RequestInit =
     headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'user-agent': 'mergefloor' },
     signal: AbortSignal.timeout(20_000),
   })
-  if (!res.ok) throw new GitHubError(res.status, `GitHub answered ${res.status} for ${path.split('?')[0]}`)
+  if (!res.ok) {
+    // GitHub also answers 403 for a rate limit. That does not mean that a person has no access.
+    const isLimit = res.status === 429 || (res.status === 403 && (res.headers.get('x-ratelimit-remaining') === '0' || res.headers.has('retry-after')))
+    throw new GitHubError(isLimit ? 429 : res.status, `GitHub answered ${res.status} for ${path.split('?')[0]}`)
+  }
   return res.json<T>()
 }
 
@@ -71,15 +77,15 @@ export async function endToken(env: Env, token: string): Promise<void> {
   }).catch(() => undefined)
 }
 
-/** Exchanges the code from the sign-in for a token of the person. */
-export async function userToken(env: Env, code: string, redirect: string, verifier: string): Promise<string> {
+/** Exchanges the code from the sign-in for a token of the person. Null when GitHub refuses the code. */
+export async function userToken(env: Env, code: string, redirect: string, verifier: string): Promise<string | null> {
   const res = await fetch('https://github.com/login/oauth/access_token', {
     method: 'POST',
     headers: { accept: 'application/json', 'content-type': 'application/json', 'user-agent': 'mergefloor' },
     body: JSON.stringify({ client_id: env.APP_CLIENT_ID, client_secret: env.APP_CLIENT_SECRET, code, redirect_uri: redirect, code_verifier: verifier }),
     signal: AbortSignal.timeout(20_000),
   })
-  const answer = await res.json<{ access_token?: string; error?: string }>()
-  if (!answer.access_token) throw new GitHubError(401, `GitHub refused the sign-in (${answer.error ?? res.status})`)
-  return answer.access_token
+  if (!res.ok) throw new GitHubError(res.status, `GitHub answered ${res.status} for the sign-in`)
+  const answer = await res.json<{ access_token?: string }>()
+  return answer.access_token ?? null
 }

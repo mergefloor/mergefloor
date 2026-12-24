@@ -13,6 +13,8 @@ export interface Env {
   SESSION_SECRET: string
   /** The GitHub accounts that can use the service, with commas between them. `*` opens it to everyone. */
   ALLOWED_ACCOUNTS: string
+  /** The tests set a short time here. */
+  WEBHOOK_WAIT_MS?: string
 }
 
 export function isAllowed(env: Env, account: string): boolean {

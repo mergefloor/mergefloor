@@ -12,6 +12,13 @@ import type { Repo } from '../src/store.ts'
 /** A block has at most this many PRs, so it stays far below the limit of 2 MB for a row. */
 const BLOCK_PRS = 256
 const QUOTA_DAYS = 31
+/** A PR that changes very often keeps its newest activity only, so its block stays small. */
+const MOST_ACTIVITY = 300
+/** All customers share 100,000 written rows and 5 million read rows for each day. One account can use this many. */
+const DAILY_WRITES = 15_000
+const DAILY_READS = 500_000
+const ROWS = 'rows'
+export interface RowsToday { day: number; read: number; written: number; at: number }
 
 interface Entry { pr: StoredPr; activity: number[]; issues: Issue[]; issuesAt: number | null; timelineAt: number | null }
 type PrName = { repo: string; number: number }
@@ -82,11 +89,26 @@ export function createBlockStore(sql: SqlStorage) {
       }
       // REST does not give the review state. The old value then stays.
       entry.pr = { ...entry.pr, ...p, repo: name, reviewDecision: p.reviewDecision === undefined ? entry.pr.reviewDecision : p.reviewDecision }
-      if (!entry.activity.includes(p.updatedAt)) entry.activity.push(p.updatedAt)
+      if (!entry.activity.includes(p.updatedAt)) entry.activity = [...entry.activity, p.updatedAt].slice(-MOST_ACTIVITY)
       move(entry, now)
       list.set(p.number, entry)
       changed(entry)
     }
+  }
+  /** Adds the rows since the last call to the count of the day. The write of the count itself is one more row. */
+  function countRows(now: number) {
+    if (usage.read === 0 && usage.written === 0) return
+    const old = rowsOf(now)
+    const rows: RowsToday = { ...old, read: old.read + usage.read, written: old.written + usage.written + 1, at: now }
+    docs.set(ROWS, JSON.stringify(rows))
+    execute('INSERT OR REPLACE INTO docs VALUES (?, ?)', ROWS, docs.get(ROWS)!)
+    usage.read = 0
+    usage.written = 0
+  }
+  function rowsOf(now: number): RowsToday {
+    const day = Math.floor(now / DAY)
+    const old = doc.get<RowsToday>(ROWS)
+    return old?.day === day ? old : { day, read: 0, written: 0, at: 0 }
   }
   const setRepo = (name: string, change: Partial<Repo>) => {
     const repo = repos.get(name)
@@ -94,8 +116,14 @@ export function createBlockStore(sql: SqlStorage) {
   }
 
   return {
-    usage,
     doc,
+    countRows,
+    rowsOf,
+    /** True when this account used its part of the free rows of the day. */
+    isOverLimit(now: number) {
+      const { read, written } = rowsOf(now)
+      return written >= DAILY_WRITES || read >= DAILY_READS
+    },
     /** Stops all writes of this store. The data in its memory is not used again. */
     dispose() {
       isDisposed = true
@@ -115,6 +143,7 @@ export function createBlockStore(sql: SqlStorage) {
         else execute('DELETE FROM docs WHERE key = ?', key)
       }
       changedDocs.clear()
+      countRows(Date.now())
     },
 
     repos: (): Repo[] => [...repos.values()].sort((a, b) => (a.name < b.name ? -1 : 1)),
@@ -146,6 +175,8 @@ export function createBlockStore(sql: SqlStorage) {
       setRepo(name, { watermark, syncedAt, error: null })
     },
     saveError: (name: string, error: string) => setRepo(name, { error }),
+    /** Reads all PRs of a repo again, in steps. The known PRs stay until then. */
+    readAgain: (name: string) => setRepo(name, { watermark: null }),
     clearError: (name: string) => setRepo(name, { error: null }),
     openPrs: (): PrName[] => [...all()].filter((e) => e.pr.closedAt === null).map(({ pr }) => ({ repo: pr.repo, number: pr.number })),
     saveInspections(found: (Inspection & PrName)[], now: number) {

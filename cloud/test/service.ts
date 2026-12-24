@@ -8,7 +8,7 @@ const root = join(import.meta.dirname, '../..')
 const WEBHOOK_SECRET = 'webhook-secret'
 export const ORIGIN = 'https://app.test'
 
-interface FakeRepo { prs: number; /** GitHub answers each read of this repo with an error. */ isBroken?: boolean; issueRepo?: string; /** Adds a PR that merged just now. */ isFresh?: boolean }
+interface FakeRepo { prs: number; /** This many PRs changed just now. */ updatedNow?: number; /** GitHub answers each read of this repo with an error. */ isBroken?: boolean; issueRepo?: string; /** Adds a PR that merged just now. */ isFresh?: boolean }
 /** What the fake GitHub knows: installations with repos, and people with the repos that they can see. */
 export const world = {
   installations: { 1: { account: 'acme', repos: { 'acme/web': { prs: 3 }, 'acme/secret-plan': { prs: 2, issueRepo: 'acme/secret-plan' } } },
@@ -20,6 +20,8 @@ export const world = {
   } as Record<string, { id: number; sees: Record<number, string[]> }>,
   requests: [] as string[],
   endedTokens: [] as string[],
+  /** GitHub answers people with a rate limit. */
+  isLimited: false,
   /** Makes the answers of the GraphQL API slow, so a test can act while a step waits for GitHub. */
   slowGraphql: 0,
 }
@@ -33,7 +35,7 @@ const LARGE_PAGE = 100
 function pullRequests(repo: string, fake: FakeRepo, cursor: string | null, openOnly: boolean) {
   const all = Array.from({ length: fake.prs }, (_, i) => ({
     number: i + 1, title: `Work on ${repo}`, url: `https://github.com/${repo}/pull/${i + 1}`, isDraft: false, reviewDecision: null, author: { login: 'dev' },
-    createdAt: iso(i * 0.5 + 30), updatedAt: iso(i * 0.5 + 1), mergedAt: i === 0 ? null : iso(i * 0.5 + 1), closedAt: i === 0 ? null : iso(i * 0.5 + 1),
+    createdAt: iso(i * 0.5 + 30), updatedAt: iso(i < (fake.updatedNow ?? 0) ? 0 : i * 0.5 + 1), mergedAt: i === 0 ? null : iso(i * 0.5 + 1), closedAt: i === 0 ? null : iso(i * 0.5 + 1),
   }))
   if (fake.isFresh) all.unshift({ ...all[0], number: 100, updatedAt: iso(0), mergedAt: iso(0), closedAt: iso(0) })
   const wanted = all.filter((p) => !openOnly || p.closedAt === null)
@@ -100,6 +102,7 @@ async function outbound(request: MfRequest): Promise<MfResponse> {
   const person = world.people[bearer.replace(/^user-/, '')]
   if (!person) return json({ message: 'Bad credentials' }, 401)
   if (url.pathname === '/user') return json({ id: person.id, login: bearer.slice(5) })
+  if (world.isLimited) return new MfResponse('{}', { status: 403, headers: { 'x-ratelimit-remaining': '0' } })
   if (url.pathname === '/user/installations') {
     return json({ installations: Object.keys(person.sees).map((id) => ({ id: Number(id), account: { login: world.installations[Number(id)].account } })) })
   }
@@ -117,7 +120,7 @@ export async function startService() {
     assets: { directory: join(root, 'cloud/dist'), binding: 'ASSETS', routerConfig: { has_user_worker: true }, assetConfig: { html_handling: 'none' } },
     bindings: {
       APP_ID: '1', APP_SLUG: 'test', APP_CLIENT_ID: 'client', APP_CLIENT_SECRET: 'secret', APP_PRIVATE_KEY: privateKey, APP_WEBHOOK_SECRET: WEBHOOK_SECRET,
-      SESSION_SECRET: Buffer.alloc(32, 7).toString('base64url'), ALLOWED_ACCOUNTS: 'acme, Globex, hooli, gone, initech',
+      SESSION_SECRET: Buffer.alloc(32, 7).toString('base64url'), ALLOWED_ACCOUNTS: 'acme, Globex, hooli, gone, initech', WEBHOOK_WAIT_MS: '400',
     },
     outboundService: outbound,
   }))
@@ -159,11 +162,12 @@ export const webhook = (service: Miniflare, event: string, payload: object, sign
   return service.dispatchFetch(`${ORIGIN}/webhooks/github`, { method: 'POST', body, headers: { 'x-github-event': event, 'x-hub-signature-256': signature ?? sign(body) } })
 }
 
+/** Reads again until `isDone`. It fails when that never occurs, so a test cannot pass by waiting. */
 export async function until<T>(read: () => Promise<T>, isDone: (value: T) => boolean, tries = 200): Promise<T> {
-  let value = await read()
-  for (let i = 0; i < tries && !isDone(value); i++) {
+  for (let i = 0; i < tries; i++) {
+    const value = await read()
+    if (isDone(value)) return value
     await new Promise((r) => setTimeout(r, 200))
-    value = await read()
   }
-  return value
+  throw new Error(`Not done after ${tries * 0.2} seconds: ${isDone}`)
 }

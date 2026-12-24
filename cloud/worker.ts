@@ -5,7 +5,7 @@ import { csrf } from 'hono/csrf'
 import { HTTPException } from 'hono/http-exception'
 import { secureHeaders } from 'hono/secure-headers'
 import { isAllowed, type Env } from './env.ts'
-import { endToken, github, GitHubError, installationsOf, userToken, type Installation } from './github-app.ts'
+import { endToken, github, GITHUB_ERROR, installationsOf, userToken, type Installation } from './github-app.ts'
 import { LOGIN_COOKIE, LOGIN_SECONDS, open, seal, SESSION_COOKIE, SESSION_SECONDS, type Session } from './session.ts'
 import { handleWebhook } from './webhook.ts'
 
@@ -50,7 +50,7 @@ async function saveSession(c: Ctx, session: Session) {
 /** The accounts of this person that can use the service. */
 async function readInstallations(c: Ctx, token: string): Promise<Installation[]> {
   const found = (await installationsOf(token)).filter((i) => isAllowed(c.env, i.account))
-  await Promise.all(found.map((i) => c.env.ACCOUNTS.get(c.env.ACCOUNTS.idFromName(String(i.id))).begin(i.id)))
+  await Promise.all(found.map((i) => c.env.ACCOUNTS.get(c.env.ACCOUNTS.idFromName(String(i.id))).begin(i.id, i.account)))
   return found
 }
 
@@ -70,6 +70,8 @@ app.get('/auth/callback', async (c) => {
   const code = c.req.query('code')
   if (!login || !code || c.req.query('state') !== login.state) return c.redirect('/?problem=signin')
   const token = await userToken(c.env, code, callbackUrl(c), login.verifier)
+  // GitHub refuses a code that is old or used. A new sign-in solves this.
+  if (token === null) return c.redirect('/?problem=signin')
   const user = await github<{ id: number; login: string }>('/user', token)
   await saveSession(c, { userId: user.id, login: user.login, token, installations: await readInstallations(c, token) })
   return c.redirect('/')
@@ -133,15 +135,22 @@ app.post('/api/sync', async (c) => send(await account(c).refresh(person(c))))
 
 app.onError((e, c) => {
   if (e instanceof HTTPException) return c.json({ error: e.message }, e.status)
-  console.error(e instanceof Error ? e.stack : e)
+  // The person sees a code. The log has the same code with the reason, so both can be matched.
+  const code = crypto.randomUUID().slice(0, 8)
+  const { name, message, stack } = e instanceof Error ? e : new Error(String(e))
+  console.error(JSON.stringify({ event: 'request_failed', code, method: c.req.method, path: c.req.path, name, message, stack }))
   // Cloudflare stops all Durable Objects of the account when the free rows of the day are used up.
-  if (e instanceof Error && /free tier/i.test(e.message)) return c.json({ error: 'MergeFloor used its free limit for today. It works again at 00:00 UTC.' }, 503)
-  // GitHub must see that a webhook failed, so its delivery list is correct.
-  if (c.req.path.startsWith('/webhooks/')) return c.json({ error: 'Failed' }, 500)
-  // The start page must not redirect to itself.
-  if (c.req.path === '/') return c.text('MergeFloor has a problem. Try again in a minute.', 500)
-  if (!c.req.path.startsWith('/api/')) return c.redirect('/?problem=github')
-  return e instanceof GitHubError ? c.json({ error: 'GitHub does not answer now. Try again soon.' }, 502) : c.json({ error: 'Something failed. Try again.' }, 500)
+  if (/free tier/i.test(message)) return problem(c, 503, 'limit', `MergeFloor used its free limit for today. It works again at 00:00 UTC. Code: ${code}`)
+  // An error from a Durable Object arrives without its class, so its text decides.
+  if (GITHUB_ERROR.test(message)) return problem(c, 502, 'github', `GitHub does not answer now. Try again in a minute. Code: ${code}`)
+  return problem(c, 500, 'error', `Something failed here. Try again in a minute. If it stays, send us this code: ${code}`)
 })
+
+/** The page and the API get JSON. A person who opened an address gets a page, and never a redirect to the same address. */
+async function problem(c: Ctx, status: 500 | 502 | 503, kind: string, text: string): Promise<Response> {
+  if (c.req.path.startsWith('/api/') || c.req.path.startsWith('/webhooks/')) return c.json({ error: text }, status)
+  const file = await page(c, 'problem')
+  return new Response((await file.text()).replace('{{text}}', text).replace('{{kind}}', kind), { status, headers: file.headers })
+}
 
 export default app

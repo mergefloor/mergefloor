@@ -7,10 +7,12 @@ let service: Miniflare
 before(async () => { service = await startService() })
 after(() => service.dispose())
 
-const loaded = (repos: number) => (d: { text: string }) => {
+const synced = (repos: number) => (d: { text: string }) => {
   const answer = JSON.parse(d.text)
-  return answer.repos?.length === repos && answer.historyLoads === 0 && answer.repos.every((r: { syncedAt: number | null }) => r.syncedAt) && answer.factory.stations.unknown.count === 0
+  return answer.repos?.length === repos && answer.historyLoads === 0 && answer.repos.every((r: { syncedAt: number | null }) => r.syncedAt)
 }
+/** Synced, and each open PR is at a station. New PRs wait up to 2 minutes for that. */
+const loaded = (repos: number) => (d: { text: string }) => synced(repos)(d) && JSON.parse(d.text).factory.stations.unknown.count === 0
 const signedIn = async (person: string) => {
   const browser = createBrowser(service)
   await browser.signIn(person)
@@ -29,7 +31,7 @@ test('the sign-in refuses a wrong state, a wrong code, and a cookie that someone
   await browser.go('/login')
   assert.equal((await browser.go('/auth/callback?code=ada&state=wrong')).headers.get('location'), '/?problem=signin')
   assert.equal(browser.cookies.has('__Host-session'), false)
-  assert.equal((await browser.signIn('nobody')).headers.get('location'), '/?problem=github')
+  assert.equal((await browser.signIn('nobody')).headers.get('location'), '/?problem=signin')
   const login = createBrowser(service)
   await login.go('/login')
   login.cookies.set('__Host-session', login.cookies.get('__Host-login')!)
@@ -106,7 +108,7 @@ test('a large account needs few rows, for the first read and for each webhook', 
   world.people.gil.sees[2].push('globex/large')
   const gil = await signedIn('gil')
   await gil.go('/api/sync', { method: 'POST' })
-  await until(() => gil.dashboard(), (d) => loaded(2)(d) && JSON.parse(d.text).total.current.merged > 700, 300)
+  await until(() => gil.dashboard(), (d) => synced(2)(d) && JSON.parse(d.text).total.current.merged > 890, 100)
   const accounts = await service.getDurableObjectNamespace('ACCOUNTS')
   const globex = accounts.get(accounts.idFromName('2')) as unknown as { rowsToday(): Promise<{ read: number; written: number }> }
   const first = await globex.rowsToday()
@@ -152,6 +154,31 @@ test('the sign-out ends the token at GitHub', async () => {
   await bob.go('/logout', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' } })
   assert.ok(world.endedTokens.includes('user-bob'))
   assert.equal((await bob.dashboard()).status, 401)
+})
+
+test('a rate limit of GitHub is not the same as no access', async () => {
+  const gil = await signedIn('gil')
+  await gil.go('/api/sync', { method: 'POST' })
+  world.isLimited = true
+  const limited = await gil.dashboard()
+  // A person who opens an address gets a page with a code, and no redirect.
+  const failed = await gil.go('/accounts/refresh', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' } })
+  world.isLimited = false
+  assert.equal(failed.status, 502)
+  assert.match(await failed.text(), /The line stopped[\s\S]*GitHub does not answer now[\s\S]*Code: [0-9a-f]{8}/)
+  assert.ok([200, 502].includes(limited.status), `answered ${limited.status}`)
+  assert.equal((await gil.dashboard()).status, 200)
+})
+
+test('a changed repo with very many pages goes on in steps', async () => {
+  const gil = await signedIn('gil')
+  await until(() => gil.dashboard(), synced(2))
+  world.installations[2].repos['globex/rocket'].updatedNow = 450
+  world.requests.length = 0
+  await webhook(service, 'pull_request', { installation: { id: 2 }, repository: { full_name: 'globex/rocket', owner: { login: 'globex' } } })
+  await until(async () => world.requests.filter((r) => r === 'graphql 2').length, (n) => n > 8)
+  const { text } = await until(() => gil.dashboard(), synced(2))
+  assert.equal(JSON.parse(text).repos.find((r: { name: string }) => r.name === 'globex/rocket').error, null)
 })
 
 test('other sites cannot send forms', async () => {

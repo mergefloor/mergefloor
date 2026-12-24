@@ -34,7 +34,7 @@ export async function handleWebhook(env: Env, request: Request): Promise<Respons
   const login = payload.installation?.account?.login ?? payload.repository?.owner.login
   if (!login || !isAllowed(env, login)) return new Response(null, { status: 204 })
   if (event === 'installation' || event === 'installation_repositories') {
-    await account.begin(id)
+    await account.begin(id, login)
     await account.changed({ repos: true, access: true })
   } else if (INSPECT_EVENTS.has(event)) {
     await account.changed({ inspect: true, ...(CHANGE_EVENTS.has(event) && { repo: payload.repository?.full_name }) })
