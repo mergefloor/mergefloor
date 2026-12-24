@@ -3,7 +3,7 @@ on:
   pull_request:
   push:
     branches: [main]
-    paths-ignore: ['**.md', LICENSE]
+    paths-ignore: ['**.md']
 permissions:
   contents: read
 concurrency:

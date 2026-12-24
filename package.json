@@ -3,7 +3,7 @@
   "version": "0.10.0",
   "private": true,
   "description": "See the pace of your software factory, and what blocks it",
-  "license": "MIT",
+  "license": "FSL-1.1-ALv2",
   "type": "module",
   "engines": {
     "node": ">=22.18"
