@@ -5,7 +5,7 @@ import { createApp } from './app.ts'
 import type { GitHub } from './github.ts'
 import type { PullRequest } from './metrics.ts'
 import { DAY, HOUR, MINUTE } from './span.ts'
-import { openStore } from './store.ts'
+import { openStore } from './node-db.ts'
 import { createSyncer } from './sync.ts'
 
 /** A small random generator with a fixed seed, so each start shows the same team. */
