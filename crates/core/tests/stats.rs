@@ -30,7 +30,7 @@ fn a_path_reads_names_list_positions_and_named_items() {
     assert_eq!(read("repos[Docs and site].open"), Some(&json!(0)));
     assert_eq!(read("repos[1].open"), Some(&json!(0)));
     assert_eq!(read("none"), Some(&Value::Null));
-    for path in ["nope", "lead.p95.x", "repos[x].open", "none.x", "repos.length", "repos[9]"] {
+    for path in ["nope", "lead.p95.x", "repos[x].open", "none.x", "repos.length", "repos[9]", "repos[+1]"] {
         assert_eq!(read(path), None, "{path}");
     }
 }

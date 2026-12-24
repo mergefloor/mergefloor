@@ -126,6 +126,9 @@ pub fn quota_graph(samples: &[QuotaSample], span: &Span) -> Vec<QuotaPoint> {
     let length = span.length();
     // The app takes one sample each minute, so a step needs 2 minutes or more.
     let steps = MOST_POINTS.min(length / (2 * MINUTE));
+    if steps < 1 {
+        return Vec::new();
+    }
     let mut points: Vec<_> = (1..=steps)
         .map(|i| QuotaPoint { at: span.start as f64 + (i * length) as f64 / steps as f64, graphql: None, rest: None })
         .collect();

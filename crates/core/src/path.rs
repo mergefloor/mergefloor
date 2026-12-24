@@ -30,10 +30,13 @@ fn steps(path: &str) -> Vec<Step<'_>> {
 #[must_use]
 pub fn read_path<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
     steps(path).into_iter().try_fold(value, |found, step| match (step, found) {
-        (Step::Item(name), Value::Array(items)) => items
-            .iter()
-            .find(|item| item["name"] == name)
-            .or_else(|| name.parse::<usize>().ok().and_then(|position| items.get(position))),
+        (Step::Item(name), Value::Array(items)) => items.iter().find(|item| item["name"] == name).or_else(|| {
+            name.bytes()
+                .all(|byte| byte.is_ascii_digit())
+                .then(|| name.parse::<usize>().ok())
+                .flatten()
+                .and_then(|position| items.get(position))
+        }),
         (Step::Item(name) | Step::Key(name), _) => found.get(name),
     })
 }

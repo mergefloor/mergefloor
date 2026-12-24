@@ -56,3 +56,9 @@ fn the_graph_shows_the_highest_use_in_each_step_and_no_value_without_a_sample() 
     assert_eq!((points[29].graphql, points[29].rest), (Some(50.0), Some(100.0)));
     assert_eq!(points[0].rest, None);
 }
+
+#[test]
+fn a_span_shorter_than_one_step_has_no_graph() {
+    assert_eq!(quota_graph(&[sample(0, 1, 1)], &Span::new(NOW - MINUTE, NOW)).len(), 0);
+    assert_eq!(quota_graph(&[], &Span::new(5, 5)).len(), 0);
+}
