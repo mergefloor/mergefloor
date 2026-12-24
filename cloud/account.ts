@@ -159,6 +159,8 @@ export class Account extends DurableObject<Env> {
 
   /** Deletes all data of this installation. */
   async wipe(): Promise<void> {
+    // First, so that a step that waits for GitHub cannot write its data back after the delete.
+    this.store.dispose()
     await this.ctx.storage.deleteAlarm()
     await this.ctx.storage.deleteAll()
     this.installationKey = null
@@ -182,6 +184,11 @@ export class Account extends DurableObject<Env> {
     if (this.store.doc.get('installation') === null) return
     const asked = await this.ctx.storage.getAlarm()
     if (asked === null || asked > next) await this.ctx.storage.setAlarm(next)
+  }
+
+  /** How many rows of data are stored now. The tests check that a removal leaves none. */
+  storedRows(): number {
+    return this.ctx.storage.sql.exec("SELECT (SELECT count(*) FROM docs) + (SELECT count(*) FROM blocks) AS n").one().n as number
   }
 
   /** The rows that this account used today. The tests check them. */

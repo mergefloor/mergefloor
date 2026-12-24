@@ -13,13 +13,15 @@ interface FakeRepo { prs: number; /** GitHub answers each read of this repo with
 export const world = {
   installations: { 1: { account: 'acme', repos: { 'acme/web': { prs: 3 }, 'acme/secret-plan': { prs: 2, issueRepo: 'acme/secret-plan' } } },
     2: { account: 'globex', repos: { 'globex/rocket': { prs: 4 } } }, 3: { account: 'stranger', repos: { 'stranger/x': { prs: 1 } } },
-    4: { account: 'hooli', repos: { 'hooli/good': { prs: 1 }, 'hooli/broken': { prs: 1, isBroken: true } } }, 5: { account: 'gone', repos: {} } } as Record<number, { account: string; repos: Record<string, FakeRepo> }>,
+    4: { account: 'hooli', repos: { 'hooli/good': { prs: 1 }, 'hooli/broken': { prs: 1, isBroken: true } } }, 5: { account: 'gone', repos: {} }, 6: { account: 'initech', repos: { 'initech/app': { prs: 3 } } } } as Record<number, { account: string; repos: Record<string, FakeRepo> }>,
   people: {
     ada: { id: 11, sees: { 1: ['acme/web', 'acme/secret-plan'] } }, bob: { id: 12, sees: { 1: ['acme/web'] } },
-    gil: { id: 13, sees: { 2: ['globex/rocket'] } }, sam: { id: 14, sees: { 3: ['stranger/x'] } }, hal: { id: 15, sees: { 4: ['hooli/good', 'hooli/broken'] } },
+    gil: { id: 13, sees: { 2: ['globex/rocket'] } }, sam: { id: 14, sees: { 3: ['stranger/x'] } }, hal: { id: 15, sees: { 4: ['hooli/good', 'hooli/broken'] } }, ivy: { id: 16, sees: { 6: ['initech/app'] } },
   } as Record<string, { id: number; sees: Record<number, string[]> }>,
   requests: [] as string[],
   endedTokens: [] as string[],
+  /** Makes the answers of the GraphQL API slow, so a test can act while a step waits for GitHub. */
+  slowGraphql: 0,
 }
 
 const json = (body: unknown, status = 200) => new MfResponse(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
@@ -55,8 +57,8 @@ function graphql(installation: number, body: { query: string; variables?: Record
     if (inner.startsWith('pullRequests(')) data[alias] = { pullRequests: { nodes: [{ updatedAt: iso(1) }] } }
     else data[alias] = Object.fromEntries([...inner.matchAll(/(p(\d+)): pullRequest/g)].map(([, p]) => [p, {
       isDraft: false, reviewDecision: null, mergeable: 'MERGEABLE', commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] },
-      timelineItems: { nodes: [] },
-      closingIssuesReferences: { nodes: [{ url: `https://github.com/${repos[name].issueRepo ?? 'acme/secret-plan'}/issues/9`, number: 9, title: 'Secret title', createdAt: iso(90) }] },
+      timelineItems: { nodes: [null] },
+      closingIssuesReferences: { nodes: [null, { url: `https://github.com/${repos[name].issueRepo ?? 'acme/secret-plan'}/issues/9`, number: 9, title: 'Secret title', createdAt: iso(90) }] },
     }]))
   }
   return data
@@ -64,6 +66,7 @@ function graphql(installation: number, body: { query: string; variables?: Record
 
 async function outbound(request: MfRequest): Promise<MfResponse> {
   const url = new URL(request.url)
+  if (url.pathname === '/graphql' && world.slowGraphql) await new Promise((r) => setTimeout(r, world.slowGraphql))
   const bearer = request.headers.get('authorization')?.replace(/^bearer /i, '') ?? ''
   world.requests.push(`${request.method} ${url.pathname}`)
   if (!request.headers.get('user-agent')) return json({ message: 'User agent required' }, 403)
@@ -113,7 +116,7 @@ export async function startService() {
     assets: { directory: join(root, 'cloud/dist'), binding: 'ASSETS', routerConfig: { has_user_worker: true }, assetConfig: { html_handling: 'none' } },
     bindings: {
       APP_ID: '1', APP_SLUG: 'test', APP_CLIENT_ID: 'client', APP_CLIENT_SECRET: 'secret', APP_PRIVATE_KEY: privateKey, APP_WEBHOOK_SECRET: WEBHOOK_SECRET,
-      SESSION_SECRET: Buffer.alloc(32, 7).toString('base64url'), ALLOWED_ACCOUNTS: 'acme, Globex, hooli, gone',
+      SESSION_SECRET: Buffer.alloc(32, 7).toString('base64url'), ALLOWED_ACCOUNTS: 'acme, Globex, hooli, gone, initech',
     },
     outboundService: outbound,
   }))

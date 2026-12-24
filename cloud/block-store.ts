@@ -20,7 +20,10 @@ export interface Usage { read: number; written: number }
 
 export function createBlockStore(sql: SqlStorage) {
   const usage: Usage = { read: 0, written: 0 }
+  /** After a removal, a step that is still running must not write its data back. */
+  let isDisposed = false
   const execute = (text: string, ...values: (string | number)[]) => {
+    if (isDisposed) return []
     const cursor = sql.exec(text, ...values)
     const rows = cursor.toArray()
     usage.read += cursor.rowsRead
@@ -93,6 +96,10 @@ export function createBlockStore(sql: SqlStorage) {
   return {
     usage,
     doc,
+    /** Stops all writes of this store. The data in its memory is not used again. */
+    dispose() {
+      isDisposed = true
+    },
     /** Writes all changes. One call costs a few rows, however many PRs changed. */
     flush() {
       doc.set('repos', [...repos.values()])

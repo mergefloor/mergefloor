@@ -173,3 +173,21 @@ test('webhooks: refuse a bad signature, read a new PR, and delete all data on re
   assert.equal((await webhook(service, 'installation', { action: 'deleted', installation: { id: 1, account: { login: 'acme' } } })).status, 204)
   assert.equal((await ada.dashboard()).status, 403)
 })
+
+test('a removal during a read leaves no data behind', async () => {
+  world.slowGraphql = 1500
+  try {
+    const ivy = await signedIn('ivy')
+    assert.equal((await ivy.go('/api/me')).status, 200)
+    const accounts = await service.getDurableObjectNamespace('ACCOUNTS')
+    const initech = accounts.get(accounts.idFromName('6')) as unknown as { storedRows(): Promise<number> }
+    // The step waits for the slow GraphQL API now.
+    await until(async () => world.requests.filter((r) => r === 'POST /graphql').length, (n) => n > 0)
+    assert.equal((await webhook(service, 'installation', { action: 'deleted', installation: { id: 6, account: { login: 'initech' } } })).status, 204)
+    await new Promise((r) => setTimeout(r, 4000))
+    assert.equal(await initech.storedRows(), 0)
+    assert.equal((await ivy.dashboard()).status, 403)
+  } finally {
+    world.slowGraphql = 0
+  }
+})
