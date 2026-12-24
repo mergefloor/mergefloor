@@ -12,6 +12,10 @@ export PATH=/opt/homebrew/bin:/usr/local/bin:$PATH
 node=$(command -v node)
 gh auth token >/dev/null || { echo "Run 'gh auth login' first." >&2; exit 1; }
 
+# Install first. If this fails, the running service stays up.
+cd "$root"
+pnpm install --frozen-lockfile --prod
+
 # The app was named repo-pace before version 0.10.0. Stop the old agent and take its data.
 old=io.github.tupe12334.repo-pace
 share=$HOME/.local/share
@@ -24,9 +28,6 @@ if [ -d "$share/repo-pace" ] && [ ! -e "$share/mergefloor" ]; then
   mv "$share/repo-pace" "$share/mergefloor"
   for f in "$share"/mergefloor/repo-pace.db*; do mv "$f" "${f/repo-pace.db/mergefloor.db}"; done
 fi
-
-cd "$root"
-pnpm install --frozen-lockfile --prod
 
 launchctl bootout "$domain/$label" 2>/dev/null || true
 for _ in $(seq 20); do launchctl print "$domain/$label" >/dev/null 2>&1 || break; sleep 0.5; done
