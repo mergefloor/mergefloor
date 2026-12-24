@@ -62,8 +62,13 @@ fn step_from(length: f64) -> (Millis, &'static str) {
 /// No real time is farther from 1970 than this. It keeps a sum of times far below the limit of the type.
 const FARTHEST: f64 = 1e15;
 
+/// Reads a number like JavaScript does: empty or blank text is 0.
 fn parse_millis(text: &str) -> Option<Millis> {
-    text.trim().parse::<f64>().ok().filter(|n| n.is_finite()).map(|n| n.round().clamp(-FARTHEST, FARTHEST) as Millis)
+    let text = text.trim();
+    if text.is_empty() {
+        return Some(0);
+    }
+    text.parse::<f64>().ok().filter(|n| n.is_finite()).map(|n| n.round().clamp(-FARTHEST, FARTHEST) as Millis)
 }
 
 impl Span {

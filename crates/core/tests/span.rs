@@ -83,3 +83,10 @@ fn points_run_from_the_start_to_the_end() {
     assert_eq!((points.len(), points[0], points[4]), (5, span.start as f64, span.end as f64));
     assert_eq!(span.points(0), vec![span.start as f64]);
 }
+
+#[test]
+fn empty_text_is_zero_as_in_the_old_server() {
+    let from = |text| SpanQuery { from: Some(text), ..SpanQuery::default() };
+    assert_eq!(Span::read(from(""), NOW).unwrap_err(), SpanError::TooOld);
+    assert_eq!(Span::read(last(" "), NOW).unwrap_err(), SpanError::TooShort);
+}
