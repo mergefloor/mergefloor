@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.10.2
+
+- The Docker image carries `LICENSE.md`, and the README summarizes the license.
+
+## 0.10.1
+
+- New versions use the license FSL-1.1-ALv2. Versions before 0.10.1 stay under MIT.
+
 ## 0.10.0
 
 - The app has the name MergeFloor. The Mac installer moves the data of the old `repo-pace` service.
