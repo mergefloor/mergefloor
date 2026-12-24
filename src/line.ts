@@ -1,7 +1,8 @@
 /** The production line: where each open PR waits, and which station holds the most work. */
 import { median } from './metrics.ts'
 
-export type Station = 'work' | 'ci' | 'review' | 'ready' | 'conflict' | 'ciFailed' | 'changes' | 'unknown'
+const STATIONS = ['work', 'ci', 'review', 'ready', 'conflict', 'ciFailed', 'changes', 'unknown'] as const
+export type Station = typeof STATIONS[number]
 
 export interface Inspection {
   isDraft: boolean
@@ -38,11 +39,10 @@ const canBlock = (s: Station) => s !== 'work' && s !== 'unknown'
 
 export function productionLine(open: Waiting[], now: number) {
   const byStation = Map.groupBy(open, (p) => p.station)
-  const stations = Object.fromEntries([...byStation].map(([s, items]) => [s, queue(items, now)])) as
-    Partial<Record<Station, ReturnType<typeof queue>>>
+  const stations = Object.fromEntries(STATIONS.map((s) => [s, queue(byStation.get(s) ?? [], now)])) as Record<Station, ReturnType<typeof queue>>
   const worst = (a: { count: number; medianWaitMs: number | null }, b: typeof a) =>
     b.count - a.count || b.medianWaitMs! - a.medianWaitMs!
-  const bottleneck = [...byStation.keys()].filter(canBlock).sort((a, b) => worst(stations[a]!, stations[b]!))[0] ?? null
+  const bottleneck = [...byStation.keys()].filter(canBlock).sort((a, b) => worst(stations[a], stations[b]))[0] ?? null
   const places = [...Map.groupBy(open.filter((p) => canBlock(p.station)), (p) => `${p.repo} ${p.station}`).values()]
     .map((items) => ({ repo: items[0].repo, station: items[0].station, ...queue(items, now) }))
     .sort(worst).slice(0, MAX_BOTTLENECKS)

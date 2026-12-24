@@ -1,3 +1,4 @@
+import { hostname } from 'node:os'
 import { serveStatic } from '@hono/node-server/serve-static'
 import { Hono } from 'hono'
 import { csrf } from 'hono/csrf'
@@ -12,6 +13,7 @@ import { paceLine, summarize, tape } from './metrics.ts'
 import { isPattern, repoFilter, TRACKABLE } from './pattern.ts'
 import { LOOK_BACK, quotaGraph, runsOutAt } from './quota.ts'
 import { DAY, readSpan } from './span.ts'
+import { readPath } from './path.ts'
 import type { Store } from './store.ts'
 import type { Syncer } from './sync.ts'
 import { trends } from './trend.ts'
@@ -53,8 +55,9 @@ export function createApp(deps: { store: Store; github: GitHub; syncer: Syncer; 
     const activity = store.activity(since)
     const open = prs.filter((p) => p.closedAt === null).sort((a, b) => a.updatedAt - b.updatedAt)
     const recent = store.quotaSamples(now - LOOK_BACK, now)
-    return c.json({
+    const answer = {
       now,
+      host: hostname(),
       quota: {
         points: quotaGraph(store.quotaSamples(span.start, span.end), span),
         runsOutAt: { graphql: runsOutAt(recent, 'graphql', now), rest: runsOutAt(recent, 'rest', now) },
@@ -79,7 +82,12 @@ export function createApp(deps: { store: Store; github: GitHub; syncer: Syncer; 
       lead: leadTimes(prs, store.issueLinks(), span),
       factory: productionLine(open, now),
       open: open.slice(0, MAX_OPEN_ROWS),
-    })
+    }
+    // An agent can ask for one value, so it does not have to read the full answer.
+    const path = c.req.query('path')
+    if (path === undefined) return c.json(answer)
+    const value = readPath(answer, path)
+    return value === undefined ? c.json({ error: `Nothing at ${path}` }, 404) : c.json({ path, value })
   })
 
   // Tells the page when data changes. An open stream also switches the server to live checks.

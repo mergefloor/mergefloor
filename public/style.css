@@ -199,3 +199,18 @@ body .plot.quota-plot { height: 180px }
 #lead-slow a:hover { text-decoration: underline }
 @media (max-width: 1000px) { #lead-body { grid-template-columns: minmax(0, 1fr) } }
 @media (max-width: 520px) { #lead-tiles { grid-template-columns: minmax(0, 1fr) } }
+
+.copy { all: unset; box-sizing: border-box; cursor: pointer; display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; color: var(--muted); vertical-align: middle; flex: none }
+.copy:hover { color: var(--ink); background: var(--grid) }
+.copy:focus-visible { outline: 2px solid var(--s1) }
+.copy svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6 }
+h2 .copy { margin-left: 4px }
+.tile .label { display: flex; justify-content: space-between; align-items: center; gap: 4px }
+.station-box { position: relative; display: grid; min-width: 0 }
+.station-box .copy { position: absolute; top: 8px; right: 6px }
+.station-box .label { padding-right: 22px }
+#places li { display: grid; grid-template-columns: minmax(0, 1fr) 24px; gap: 6px; align-items: center; border-bottom: 1px solid var(--grid) }
+#places li > button:first-child { border-bottom: 0; box-sizing: border-box }
+#toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); margin: 0; padding: 10px 16px; border-radius: 9px; background: var(--ink); color: var(--page); max-width: calc(100vw - 32px); visibility: hidden; z-index: 5 }
+#toast.shown { visibility: visible }
+.found { outline: 3px solid var(--s1); outline-offset: 3px; border-radius: 8px }

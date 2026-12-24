@@ -1,6 +1,6 @@
 {
   "name": "repo-pace",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "private": true,
   "description": "Dashboard that shows how fast your GitHub repos move, and where the work gets stuck",
   "license": "MIT",

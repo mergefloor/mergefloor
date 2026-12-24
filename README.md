@@ -65,6 +65,18 @@ The wait starts when the app sees the PR move. For the first look, it starts at 
 Choose a preset, **Last…** for any number of minutes, hours, days or weeks, or **From – to…** for exact times. An empty **To** means now.
 The start can be one year ago at most. The app keeps two years, because it compares each period with the same length of time before it.
 
+## Give a value to an agent
+
+Each label has a copy button. It copies the name of the value, the value now, its meaning, a link to it on the page, and a command that reads only this value again.
+Paste the text to your agent and add the goal, for example "Take this to half the time". The agent can then measure before and after its work.
+
+```sh
+curl -s 'http://localhost:4870/api/dashboard?window=7d&filter=my-org/*&path=lead.current.p95'
+# {"path":"lead.current.p95","value":639000000}
+```
+
+A path uses dots, and brackets for an item in a list: `repos[my-org/web].current.merged`. The command works only on the computer that runs the app.
+
 ## Live view
 
 **Live** is off by default. Use the **Live** button to turn it on, for a period of 24 hours or less that ends now.

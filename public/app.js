@@ -127,6 +127,8 @@ function render() {
   renderRepos()
   lastRates = new Map(data.repos.map((r) => [r.name, r.current.merged]))
   renderPrs()
+  renderHeadingInfo()
+  showLinked()
 }
 
 /** Shows the state of the live checks. A timer calls this each second. */
@@ -198,6 +200,99 @@ function delta(now, before, format, goodUp) {
     el('span', { className: tone, textContent: `${d > 0 ? '▲' : '▼'} ${format(Math.abs(d))}` }), ' vs period before')
 }
 
+/** The period in words, for the text that a person copies. */
+function periodText() {
+  const kind = $('window').value
+  if (kind === 'last') return `Last ${$('last-count').value} ${$('last-unit').selectedOptions[0].textContent}`
+  if (kind !== 'range') return $('window').selectedOptions[0].textContent
+  const time = (t) => new Date(t).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })
+  return `${time(data.span.start)} to ${$('to').value ? time(data.span.end) : 'now'}`
+}
+
+/** Makes the text that tells an agent where a value is, what it means, and how to read it again. */
+function infoText({ name, path, value, meaning, unit, filter = $('filter').value.trim() }) {
+  const query = new URLSearchParams({ ...spanFields(), stale: $('stale').value, ...(filter && { filter }) })
+  const page = `${location.origin}/?${query}#${encodeURIComponent(path)}`
+  query.set('path', path)
+  return [
+    `Metric: ${name}`,
+    `Value now: ${value}`,
+    `Period: ${periodText()}`,
+    `Repos: ${filter || 'all tracked repos'}`,
+    `Meaning: ${meaning}`,
+    `Page: ${page}`,
+    `Read it again (run this on the computer ${data.host}): curl -s '${location.origin}/api/dashboard?${query}'`,
+    ...(unit ? [`Unit in the answer: ${unit}`] : []),
+  ].join('\n')
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text)
+    return true
+  } catch {
+    // Pages without HTTPS do not have the clipboard API.
+    const area = el('textarea', { value: text, style: 'position:fixed;opacity:0' })
+    document.body.append(area)
+    area.select()
+    const done = document.execCommand('copy')
+    area.remove()
+    return done
+  }
+}
+
+let toastTimer
+function toast(text) {
+  $('toast').textContent = text
+  $('toast').classList.add('shown')
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => $('toast').classList.remove('shown'), 2500)
+}
+
+const COPY_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5v-2A1.5 1.5 0 0 0 9 2H4a1.5 1.5 0 0 0-1.5 1.5v5A1.5 1.5 0 0 0 4 10h1.5"/></svg>'
+
+function copyButton(info) {
+  const button = el('button', {
+    className: 'copy', type: 'button', title: 'Copy the path to this value, for an agent',
+    onclick: async () => toast(await copyText(infoText(info)) ? `Copied: ${info.name}` : 'The browser did not allow the copy'),
+  })
+  button.setAttribute('aria-label', `Copy the path to ${info.name}`)
+  button.dataset.path = info.path
+  button.innerHTML = COPY_ICON
+  return button
+}
+
+/** Puts a copy button in a heading. Other code can replace the heading text, so this runs after it. */
+function headingInfo(id, info) {
+  $(id).querySelector('.copy')?.remove()
+  $(id).append(copyButton(info))
+}
+
+function renderHeadingInfo() {
+  const { quotas } = data.sync
+  headingInfo('focus-title', { name: 'Focus, the share of the work in each area', path: 'focus.rows', value: $('focus-verdict').textContent,
+    meaning: 'Share of all PRs that opened, merged or closed in the period, for each area.', unit: 'share is a part of 1' })
+  headingInfo('lead-title', { name: 'Issue to merged PR', path: 'lead.current', value: `median ${duration(data.lead.current.p50)}, p95 ${duration(data.lead.current.p95)}, p99 ${duration(data.lead.current.p99)}`, meaning: LEAD, unit: 'milliseconds' })
+  headingInfo('line-title', { name: 'Production line', path: 'factory', value: $('verdict').textContent,
+    meaning: 'The number of open PRs that wait at each station, and the biggest queues.', unit: 'count is PRs, medianWaitMs is milliseconds' })
+  if (isLive()) headingInfo('pace-title', { name: 'Pace', path: 'line', value: `${rate(data.line.at(-1).perHour)} PRs per hour`, meaning: `Merged PRs per hour over time. Each point looks back ${data.span.trailLabel}.` })
+  headingInfo('chart-title', { name: $('chart-title').textContent, path: 'total.buckets', value: `${data.total.current.merged} merged, ${data.total.current.opened} opened`, meaning: `Merged and opened PRs per ${data.span.bucketLabel}.` })
+  if (quotas) headingInfo('quota-title', { name: 'GitHub quota of the account', path: 'sync.quotas', value: `GraphQL ${quotas.graphql.remaining} of ${quotas.graphql.limit} left, REST ${quotas.rest.remaining} of ${quotas.rest.limit} left`, meaning: 'Points that are left until the reset, for all tools of the account.' })
+  headingInfo('repos-title', { name: 'Repos', path: 'repos', value: $('repos-title').textContent, meaning: 'All values for each repo.', unit: 'names that end in Ms are milliseconds' })
+  headingInfo('stale-title', picked
+    ? stationInfo(picked)
+    : { name: 'Stale PRs', path: 'total.stale', value: $('stale-title').textContent, meaning: `Open PRs with no activity for ${$('stale').value} days or more. The list of all open PRs is at the path "open".` })
+}
+
+const LEAD = 'Time from the start of an issue to the merge of the PR that closes it. Each issue counts once.'
+
+function stationInfo(key, repo) {
+  const { count, medianWaitMs } = repo ?? data.factory.stations[key]
+  return { name: `${STATIONS[key].label}${repo ? ` in ${repo.repo}` : ''}, a station of the production line`, path: `factory.stations.${key}`,
+    value: `${count} PRs${count ? `, median wait ${duration(medianWaitMs)}` : ''}`, meaning: `Open PRs that ${STATIONS[key].does}.`,
+    unit: 'count is PRs, medianWaitMs is milliseconds', ...(repo && { filter: repo.repo }) }
+}
+
 /** Draws a small graph. The pointer shows the value at a time in the note of the tile. */
 function mini(values, format, note, zero) {
   const known = values.filter((v) => v !== null)
@@ -239,9 +334,9 @@ function mini(values, format, note, zero) {
 /** True when the period ended before now. */
 const isPast = () => data.now - data.span.end > 60_000
 
-function make(label, value, note, values, format, zero, title, hero) {
+function make(label, value, note, values, format, zero, title, info, hero) {
   return el('div', { className: hero ? 'tile hero' : 'tile', title },
-    el('div', { className: 'label', textContent: label }), el('div', { className: 'value', textContent: value }), note, mini(values, format, note, zero))
+    el('div', { className: 'label' }, label, copyButton({ name: label, value, ...info })), el('div', { className: 'value', textContent: value }), note, mini(values, format, note, zero))
 }
 
 function renderLead() {
@@ -254,7 +349,8 @@ function renderLead() {
       + (issues < 100 ? ' With fewer than 100 issues, p99 is the slowest issue.' : '')
   if (issues === 0) return
   const trail = `In the ${data.span.trailLabel} before each point`
-  const tile = (label, key) => make(label, duration(current[key]), delta(current[key], previous[key], duration, false), line[key], duration, true, trail)
+  const tile = (label, key) => make(label, duration(current[key]), delta(current[key], previous[key], duration, false), line[key], duration, true, trail,
+    { name: `Issue to merged PR, ${label}`, path: `lead.current.${key}`, meaning: `${LEAD} ${cover}.`, unit: 'milliseconds' })
   $('lead-tiles').replaceChildren(tile('Median (p50)', 'p50'), tile('p95', 'p95'), tile('p99', 'p99'))
   $('lead-slow').replaceChildren(...slowest.map((i) => el('li', {},
     el('strong', { textContent: duration(i.mergedAt - i.createdAt) }),
@@ -274,12 +370,18 @@ function renderTiles() {
       el('span', { className: d > 0 ? 'bad' : d < 0 ? 'good' : '', textContent: d ? `${d > 0 ? '▲' : '▼'} ${Math.abs(d)}` : 'No change' }), ` in this period${extra}`)
   }
   $('tiles').replaceChildren(
-    make('Merged PRs per hour', rate(c.mergedPerHour), delta(c.mergedPerHour, p.mergedPerHour, rate, true), t.perHour, (v) => `${rate(v)} PR/h`, true, trail, true),
-    make('Merged', c.merged, delta(c.merged, p.merged, String, true), t.merged, String, true, trail),
-    make('Opened', c.opened, delta(c.opened, p.opened, String, null), t.opened, String, true, trail),
-    make('Median time to merge', duration(c.medianMergeMs), delta(c.medianMergeMs, p.medianMergeMs, duration, false), t.mergeMs, duration, true, trail),
-    make(past ? 'Open at the end' : 'Open now', open, since(t.open, ''), t.open, String, false, 'Open PRs at each point'),
-    make(past ? 'Stale at the end' : 'Stale now', stale, since(t.stale, open ? ` · ${Math.round((100 * stale) / open)}% of open` : ''), t.stale, String, false, 'Stale PRs at each point'),
+    make('Merged PRs per hour', rate(c.mergedPerHour), delta(c.mergedPerHour, p.mergedPerHour, rate, true), t.perHour, (v) => `${rate(v)} PR/h`, true, trail,
+      { path: 'total.current.mergedPerHour', meaning: 'Merged PRs in the period, divided by its hours.' }, true),
+    make('Merged', c.merged, delta(c.merged, p.merged, String, true), t.merged, String, true, trail,
+      { name: 'Merged PRs', path: 'total.current.merged', meaning: 'PRs that merged in the period.' }),
+    make('Opened', c.opened, delta(c.opened, p.opened, String, null), t.opened, String, true, trail,
+      { name: 'Opened PRs', path: 'total.current.opened', meaning: 'PRs that opened in the period.' }),
+    make('Median time to merge', duration(c.medianMergeMs), delta(c.medianMergeMs, p.medianMergeMs, duration, false), t.mergeMs, duration, true, trail,
+      { path: 'total.current.medianMergeMs', meaning: 'Median time from the start of a PR to its merge.', unit: 'milliseconds' }),
+    make(past ? 'Open at the end' : 'Open now', open, since(t.open, ''), t.open, String, false, 'Open PRs at each point',
+      { name: 'Open PRs', path: 'total.open', meaning: 'PRs that are open at the end of the period.' }),
+    make(past ? 'Stale at the end' : 'Stale now', stale, since(t.stale, open ? ` · ${Math.round((100 * stale) / open)}% of open` : ''), t.stale, String, false, 'Stale PRs at each point',
+      { name: 'Stale PRs', path: 'total.stale', meaning: `Open PRs with no activity for ${$('stale').value} days or more, at the end of the period.` }),
   )
 }
 
@@ -465,7 +567,7 @@ function renderRepos() {
       if (active) th.setAttribute('aria-sort', sort.down ? 'descending' : 'ascending')
       th.append(el('button', {
         textContent: c.label + (active ? (sort.down ? ' ↓' : ' ↑') : ''),
-        onclick: () => { sort = { key: c.key, down: active ? !sort.down : Boolean(c.num) }; renderRepos() },
+        onclick: () => { sort = { key: c.key, down: active ? !sort.down : Boolean(c.num) }; renderRepos(); renderHeadingInfo() },
       }))
     }
     return th
@@ -475,6 +577,9 @@ function renderRepos() {
     const name = el('td', {}, el('button', {
       className: 'link', textContent: r.name, title: 'Show only this repo',
       onclick: () => { setFilter(r.name); scrollTo({ top: 0 }) },
+    }), copyButton({
+      name: `Repo ${r.name}`, path: `repos[${r.name}].current`, value: `${rate(r.current.mergedPerHour)} merged PRs per hour, ${r.current.merged} merged, ${r.open} open, ${r.stale} stale`,
+      meaning: 'The pace of one repo in the period.', unit: 'names that end in Ms are milliseconds',
     }))
     if (r.error) name.append(el('div', { className: 'sub bad', textContent: `Sync failed: ${r.error.slice(0, 90)}` }))
     if (r.syncedAt === null) {
@@ -499,6 +604,7 @@ function showStation(key, repo) {
   if (repo) setFilter(repo)
   renderLine()
   renderPrs()
+  renderHeadingInfo()
   if (key) $('pr-card').scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 
@@ -552,19 +658,20 @@ function renderLine() {
       note(count ? `Median wait ${duration(medianWaitMs)}` : 'Empty'),
       worst ? el('div', { className: 'flag', textContent: '▲ Bottleneck' }) : null)
     button.setAttribute('aria-pressed', picked === key)
-    return button
+    return el('div', { className: 'station-box' }, button, copyButton(stationInfo(key)))
   }
-  const end = (label, value, text) => el('div', { className: 'station' },
-    el('div', { className: 'label', textContent: label }), el('div', { className: 'value', textContent: value }), note(text))
+  const end = (label, value, text, path) => el('div', { className: 'station-box' }, el('div', { className: 'station' },
+    el('div', { className: 'label', textContent: label }), el('div', { className: 'value', textContent: value }), note(text)),
+  copyButton({ name: `${label} of the production line`, path, value: `${value} PRs`, meaning: `${text}.` }))
   $('line').replaceChildren(
-    el('div', { className: 'belt' }, end('Intake', opened, 'Opened in this period'), plate('work'), plate('ci'), plate('review'), plate('ready'),
-      end('Output', merged, 'Merged in this period')),
+    el('div', { className: 'belt' }, end('Intake', opened, 'Opened in this period', 'total.current.opened'), plate('work'), plate('ci'), plate('review'), plate('ready'),
+      end('Output', merged, 'Merged in this period', 'total.current.merged')),
     el('div', { className: 'rework' }, el('div', { className: 'label', textContent: 'Rework' }), plate('conflict'), plate('ciFailed'), plate('changes')))
 
   const balance = opened > merged ? `Intake is higher than output (${opened} in, ${merged} out), so queues can grow.`
     : `Output keeps up with intake (${opened} in, ${merged} out).`
   const old = data.sync.way === 'rest' ? ' CI and conflict states are from before the switch to REST.' : ''
-  const missing = stations.unknown ? ` ${stations.unknown.count} PRs are not inspected yet.` : ''
+  const missing = stations.unknown.count ? ` ${stations.unknown.count} PRs are not inspected yet.` : ''
   $('verdict').replaceChildren(...(bottleneck
     ? [el('strong', { textContent: `Bottleneck: ${STATIONS[bottleneck].label}. ` }), `${stations[bottleneck].count} PRs ${STATIONS[bottleneck].does}. `]
     : ['No bottleneck. ']), balance + missing + old)
@@ -573,7 +680,7 @@ function renderLine() {
   $('places').replaceChildren(...places.map((p) => el('li', {}, el('button', { onclick: () => showStation(p.station, p.repo) },
     el('span', {}, el('span', { className: 'link-name', textContent: p.repo }), el('span', { className: 'sub', textContent: ` ${STATIONS[p.station].label}` })),
     el('span', { textContent: `${p.count} · ${duration(p.medianWaitMs)}` }),
-    el('span', { className: 'bar' }, el('i', { style: `width:${(100 * p.count) / max}%` }))))))
+    el('span', { className: 'bar' }, el('i', { style: `width:${(100 * p.count) / max}%` }))), copyButton(stationInfo(p.station, p)))))
 }
 
 let quotaChart = null
@@ -684,7 +791,8 @@ function renderFocus() {
   $('focus-table').replaceChildren(
     el('thead', {}, el('tr', {}, ...head.map((textContent, i) => el('th', { textContent, className: i > 0 && i < 6 ? 'num' : '' })))),
     el('tbody', {}, ...rows.map((r) => el('tr', {},
-      el('td', {}, el('i', { className: 'swatch', style: areaStyle(r.slot) }), el('button', { className: 'link', textContent: r.name, title: 'Show only this area', onclick: pick(r) })),
+      el('td', {}, el('i', { className: 'swatch', style: areaStyle(r.slot) }), el('button', { className: 'link', textContent: r.name, title: 'Show only this area', onclick: pick(r) }),
+        copyButton({ name: `Focus on ${r.name}`, path: `focus.rows[${r.name}]`, value: `${share(r.share)} of the work, ${r.worked} PRs`, meaning: 'Share of all PRs that opened, merged or closed in the period.', unit: 'share is a part of 1' })),
       num(share(r.share)), num(move(r)), num(r.worked), num(r.merged), num(r.open),
       el('td', { className: 'sub wrap', textContent: r.top.map((t) => `${t.name.split('/')[1]} ${t.worked}`).join(', ') || '–' })))))
 
@@ -842,10 +950,45 @@ $('areas-close').onclick = () => $('areas').close()
 $('areas-add').onclick = () => { const row = areaRow(); $('areas-rows').append(row); row.querySelector('input').focus() }
 $('areas-form').onsubmit = saveAreas
 $('show-stale').onclick = () => showStation(null)
-$('more').onclick = () => { showAll = !showAll; renderRepos() }
+$('more').onclick = () => { showAll = !showAll; renderRepos(); renderHeadingInfo() }
 $('ticker-pause').onclick = () => {
   const paused = $('ticker').classList.toggle('paused')
   $('ticker-pause').textContent = paused ? 'Play' : 'Pause'
+}
+
+/** Reads the period and the filter from a copied link. Then the link leaves the address, so a reload keeps later changes. */
+let linked = decodeURIComponent(location.hash.slice(1))
+function readLink() {
+  const query = new URLSearchParams(location.search)
+  const set = (id, value) => { if (value !== null) $(id).value = value }
+  const local = (ms) => new Date(Number(ms) - new Date(Number(ms)).getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
+  set('window', query.get('window'))
+  set('stale', query.get('stale'))
+  if (query.size) $('filter').value = query.get('filter') ?? ''
+  if (query.has('last')) {
+    const ms = Number(query.get('last'))
+    const unit = Object.keys(UNITS).findLast((u) => ms % UNITS[u] === 0) ?? 'minute'
+    set('window', 'last')
+    set('last-count', String(ms / UNITS[unit]))
+    set('last-unit', unit)
+  } else if (query.has('from')) {
+    set('window', 'range')
+    set('from', local(query.get('from')))
+    set('to', query.has('to') ? local(query.get('to')) : '')
+  }
+  if (location.search || location.hash) history.replaceState(null, '', location.pathname)
+}
+
+/** Shows the value that a copied link names. It runs once. */
+function showLinked() {
+  if (!linked) return
+  const path = linked
+  linked = ''
+  if (path.startsWith('repos[')) { showAll = true; renderRepos(); renderHeadingInfo() }
+  const place = document.querySelector(`.copy[data-path="${CSS.escape(path)}"]`)?.closest('.tile, .station-box, tr, .card')
+  if (!place) return
+  place.classList.add('found')
+  place.scrollIntoView({ block: 'center' })
 }
 
 /** Gets pushed updates in the live views. A hidden tab disconnects, so the server then makes fewer GitHub calls. */
@@ -878,4 +1021,5 @@ document.addEventListener('visibilitychange', connect)
 setInterval(() => { if (!document.hidden && data) renderSyncState() }, 1000)
 // The periods move with time, so the numbers change even when no PR does.
 setInterval(() => { if (!document.hidden) refresh() }, REFRESH_MS)
+try { readLink() } catch { /* The link has a value that is not valid, so the page shows the last view. */ }
 connect()
