@@ -1,6 +1,4 @@
-import { mkdirSync } from 'node:fs'
-import { dirname } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import type { Db } from './db.ts'
 import type { Area } from './focus.ts'
 import type { Issue, IssueLink } from './lead.ts'
 import { station, type Inspection } from './line.ts'
@@ -19,12 +17,8 @@ export interface Repo {
   topics: string[]
 }
 
-export function openStore(path: string) {
-  if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-  const db = new DatabaseSync(path)
+export function createStore(db: Db) {
   db.exec(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA foreign_keys = ON;
     CREATE TABLE IF NOT EXISTS repos (
       name TEXT PRIMARY KEY COLLATE NOCASE, watermark INTEGER, syncedAt INTEGER, error TEXT,
       auto INTEGER NOT NULL DEFAULT 0
@@ -67,10 +61,6 @@ export function openStore(path: string) {
   if (!db.prepare('PRAGMA table_info(prs)').all().some((c) => c.name === 'timelineAt')) {
     db.exec("ALTER TABLE prs ADD COLUMN timelineAt INTEGER; ALTER TABLE repos ADD COLUMN topics TEXT NOT NULL DEFAULT '[]'")
   }
-  // Databases from before version 0.7.0 have 60 days of history. Read each repo again to get all of it.
-  if (Number(db.prepare('PRAGMA user_version').get()!.user_version) < 1) {
-    db.exec('UPDATE repos SET watermark = NULL; PRAGMA user_version = 1')
-  }
   // Databases from before version 0.8.0 do not have this column.
   if (!db.prepare('PRAGMA table_info(prs)').all().some((c) => c.name === 'issuesAt')) {
     db.exec('ALTER TABLE prs ADD COLUMN issuesAt INTEGER')
@@ -100,6 +90,21 @@ export function openStore(path: string) {
   }
   const has = db.prepare('SELECT 1 FROM repos WHERE name = ?')
 
+  function savePrs(name: string, prs: PullRequest[], now: number, finish: () => void) {
+    if (!has.get(name)) return
+    db.transaction(() => {
+      for (const p of prs) {
+        upsert.run({
+          repo: name, number: p.number, title: p.title, url: p.url, author: p.author, isDraft: Number(p.isDraft), createdAt: p.createdAt,
+          updatedAt: p.updatedAt, mergedAt: p.mergedAt, closedAt: p.closedAt, reviewDecision: p.reviewDecision ?? null, hasReview: Number(p.reviewDecision !== undefined),
+        })
+        logActivity.run(name, p.number, p.updatedAt)
+      }
+      finish()
+      moveToStations(now)
+    })
+  }
+
   return {
     repos: () => db.prepare('SELECT * FROM repos ORDER BY name').all()
       .map((r) => ({ ...r, topics: JSON.parse(String(r.topics)) })) as unknown as Repo[],
@@ -115,30 +120,20 @@ export function openStore(path: string) {
     removePattern: (pattern: string) => void db.prepare('DELETE FROM patterns WHERE pattern = ?').run(pattern),
     areas: () => db.prepare('SELECT * FROM areas ORDER BY slot').all().map((r) => ({ ...r })) as unknown as Area[],
     setAreas(areas: Area[]) {
-      db.exec('BEGIN')
-      try {
+      db.transaction(() => {
         db.exec('DELETE FROM areas')
         for (const a of areas) db.prepare('INSERT INTO areas VALUES (?, ?, ?)').run(a.name, a.patterns, a.slot)
-        db.exec('COMMIT')
-      } catch (e) {
-        db.exec('ROLLBACK')
-        throw e
-      }
+      })
     },
     /** Makes the pattern-tracked repos equal to `names`. Repos that the user chose stay. */
     setAutoRepos(names: string[]) {
       const wanted = new Set(names.map((n) => n.toLowerCase()))
-      db.exec('BEGIN')
-      try {
+      db.transaction(() => {
         for (const n of names) db.prepare('INSERT OR IGNORE INTO repos (name, auto) VALUES (?, 1)').run(n)
         for (const r of db.prepare('SELECT name FROM repos WHERE auto = 1').all()) {
-          if (!wanted.has(String(r.name).toLowerCase())) db.prepare('DELETE FROM repos WHERE name = ?').run(r.name)
+          if (!wanted.has(String(r.name).toLowerCase())) db.prepare('DELETE FROM repos WHERE name = ?').run(String(r.name))
         }
-        db.exec('COMMIT')
-      } catch (e) {
-        db.exec('ROLLBACK')
-        throw e
-      }
+      })
     },
     /** Records a sync that found no change. */
     touch: (name: string, syncedAt: number) =>
@@ -146,20 +141,12 @@ export function openStore(path: string) {
     removeRepo: (name: string) => void db.prepare('DELETE FROM repos WHERE name = ?').run(name),
     /** Saves one complete sync. Does nothing when the user removed the repo during the sync. */
     saveSync(name: string, prs: PullRequest[], watermark: number, syncedAt: number) {
-      if (!has.get(name)) return
-      db.exec('BEGIN')
-      try {
-        for (const p of prs) {
-          upsert.run({ ...p, repo: name, isDraft: Number(p.isDraft), reviewDecision: p.reviewDecision ?? null, hasReview: Number(p.reviewDecision !== undefined) })
-          logActivity.run(name, p.number, p.updatedAt)
-        }
-        db.prepare('UPDATE repos SET watermark = ?, syncedAt = ?, error = NULL WHERE name = ?').run(watermark, syncedAt, name)
-        moveToStations(syncedAt)
-        db.exec('COMMIT')
-      } catch (e) {
-        db.exec('ROLLBACK')
-        throw e
-      }
+      savePrs(name, prs, syncedAt, () =>
+        db.prepare('UPDATE repos SET watermark = ?, syncedAt = ?, error = NULL WHERE name = ?').run(watermark, syncedAt, name))
+    },
+    /** Saves one page of a long first sync. The repo stays without a watermark, so the sync goes on later. */
+    savePage(name: string, prs: PullRequest[], syncedAt: number) {
+      savePrs(name, prs, syncedAt, () => db.prepare('UPDATE repos SET syncedAt = ?, error = NULL WHERE name = ?').run(syncedAt, name))
     },
     openPrs: () => db.prepare('SELECT repo, number FROM prs WHERE closedAt IS NULL ORDER BY repo').all() as unknown as { repo: string; number: number }[],
     /** Merged PRs whose issues the app did not read yet, newest first. */
@@ -168,16 +155,11 @@ export function openStore(path: string) {
         .all(limit) as unknown as { repo: string; number: number }[],
     /** Saves issues, and marks all asked PRs, so a refused PR is not asked again and again. */
     saveIssues(asked: { repo: string; number: number }[], found: { repo: string; number: number; issues: Issue[] }[], now: number) {
-      db.exec('BEGIN')
-      try {
+      db.transaction(() => {
         const save = db.prepare('INSERT OR REPLACE INTO issues VALUES (?, ?, ?, ?, ?, ?)')
         for (const f of found) if (has.get(f.repo)) for (const i of f.issues) save.run(f.repo, f.number, i.url, i.number, i.title, i.createdAt)
         for (const p of asked) db.prepare('UPDATE prs SET issuesAt = ? WHERE repo = ? AND number = ?').run(now, p.repo, p.number)
-        db.exec('COMMIT')
-      } catch (e) {
-        db.exec('ROLLBACK')
-        throw e
-      }
+      })
     },
     issueLinks: () => db.prepare(`SELECT i.*, p.mergedAt FROM issues i JOIN prs p ON p.repo = i.repo AND p.number = i.pr
       WHERE p.mergedAt IS NOT NULL`).all() as unknown as IssueLink[],
@@ -188,15 +170,10 @@ export function openStore(path: string) {
         .all({ minAge, since, now, limit }) as unknown as { repo: string; number: number }[],
     /** Saves timelines, and marks all asked PRs, so a refused PR is not asked again and again. */
     saveTimelines(asked: { repo: string; number: number }[], found: { repo: string; number: number; times: number[] }[], now: number) {
-      db.exec('BEGIN')
-      try {
+      db.transaction(() => {
         for (const t of found) if (has.get(t.repo)) for (const at of t.times) logActivity.run(t.repo, t.number, at)
         for (const p of asked) db.prepare('UPDATE prs SET timelineAt = ? WHERE repo = ? AND number = ?').run(now, p.repo, p.number)
-        db.exec('COMMIT')
-      } catch (e) {
-        db.exec('ROLLBACK')
-        throw e
-      }
+      })
     },
     saveQuotas(at: number, q: Quotas) {
       db.prepare('INSERT OR REPLACE INTO quotas VALUES (?, ?, ?)').run(at, JSON.stringify(q.graphql), JSON.stringify(q.rest))
@@ -217,15 +194,10 @@ export function openStore(path: string) {
       return found
     },
     saveInspections(found: (Inspection & { repo: string; number: number })[], now: number) {
-      db.exec('BEGIN')
-      try {
+      db.transaction(() => {
         for (const i of found) inspect.run({ ...i, isDraft: Number(i.isDraft) })
         moveToStations(now)
-        db.exec('COMMIT')
-      } catch (e) {
-        db.exec('ROLLBACK')
-        throw e
-      }
+      })
     },
     saveError: (name: string, error: string) => void db.prepare('UPDATE repos SET error = ? WHERE name = ?').run(error, name),
     /** Open PRs, plus PRs that closed after `since`. */
@@ -235,4 +207,4 @@ export function openStore(path: string) {
     close: () => db.close(),
   }
 }
-export type Store = ReturnType<typeof openStore>
+export type Store = ReturnType<typeof createStore>

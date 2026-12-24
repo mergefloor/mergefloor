@@ -32,7 +32,7 @@ export function createRest(token: () => Promise<string>, onAnswer: (a: RestAnswe
     const old = keep ? cache.get(path) : undefined
     const res = await fetch(`https://api.github.com${path}`, {
       headers: {
-        authorization: `bearer ${await token()}`, accept: 'application/vnd.github+json',
+        authorization: `bearer ${await token()}`, accept: 'application/vnd.github+json', 'user-agent': 'mergefloor',
         ...(old && { 'if-none-match': old.etag }),
       },
       signal: AbortSignal.timeout(30_000),
@@ -40,7 +40,7 @@ export function createRest(token: () => Promise<string>, onAnswer: (a: RestAnswe
     const headers = Object.fromEntries(res.headers)
     onAnswer({ headers, paid: res.status !== 304, known: !keep || old !== undefined })
     if (res.status === 304 && old) return old.body as T
-    const body = await res.json().catch(() => null)
+    const body = await res.json().catch(() => null) as { message?: string } | null
     if (!res.ok) throw new RestError(res.status, body?.message ?? `GitHub request failed (${res.status})`, headers)
     if (keep && headers.etag) cache.set(path, { etag: headers.etag, body })
     return body as T
