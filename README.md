@@ -159,9 +159,9 @@ The log is `~/Library/Logs/mergefloor.log`.
 The folder `cloud/` runs the same dashboard on Cloudflare Workers, at app.mergefloor.com. It is a private test now.
 
 - Each installation of the GitHub App has its own Durable Object, with its own SQLite database.
-- A person sees only the repos that GitHub shows to that person. The app asks GitHub again every 10 minutes.
-- Webhooks tell the app what changed. It then reads the change from GitHub, in steps of 36 requests at most.
-- The free plan counts each row in the database. So the data stays in memory, and one row holds up to 256 PRs. An account can use 15,000 written rows for each day.
+- A person sees only the repos that GitHub shows to that person. The app asks GitHub again from time to time, so a person who loses access loses it soon.
+- Webhooks tell the app what changed. It then reads the change from GitHub, in small steps, because the free plan limits the requests of one run.
+- The free plan counts each row in the database. So the data stays in memory, and one row holds many PRs. Each account has a limit of rows for each day.
 - The sign-in is one encrypted cookie. The server does not store who signed in, or their token.
 - When someone removes the app from an account, all data of that account is deleted.
 
