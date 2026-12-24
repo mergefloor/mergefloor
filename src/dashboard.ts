@@ -22,7 +22,7 @@ export interface Request { span: Span; staleDays: number; filter: string }
 
 export interface TrackedRepo { name: string; watermark: number | null; syncedAt: number | null; error: string | null; topics: string[] }
 
-/** All data that the page needs. `prs`, `activity` and the samples can hold more than the request asks for. */
+/** All data that the page needs. Read it from `prsSince` and `samplesSince`: older or newer data changes the answer. */
 export interface DashboardData {
   repos: TrackedRepo[]
   patterns: string[]
@@ -52,11 +52,12 @@ export function buildDashboard(data: DashboardData, { span, staleDays, filter }:
   const { repos: tracked, patterns, areas, activity, quotaSamples } = data
   const allAreas = withTopicAreas(areas, tracked)
   const areaOf = areaFinder(allAreas, tracked)
-  const repos = tracked.filter((r) => repoFilter(filter, areaOf)(r.name))
+  const keep = repoFilter(filter, areaOf)
+  const repos = tracked.filter((r) => keep(r.name))
   const byRepo = Map.groupBy(data.prs, (p) => p.repo)
   const prs = repos.flatMap((r) => byRepo.get(r.name) ?? [])
   const open = prs.filter((p) => p.closedAt === null).sort((a, b) => a.updatedAt - b.updatedAt)
-  const recent = quotaSamples.filter((s) => s.at > now - LOOK_BACK)
+  const recent = quotaSamples.filter((s) => s.at > now - LOOK_BACK && s.at <= now)
   return {
     now,
     quota: {

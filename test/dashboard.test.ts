@@ -39,10 +39,12 @@ test('the calculation can run in a browser', () => {
     if (seen.has(file)) return
     seen.add(file)
     const code = readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8')
-    for (const [, type, from] of code.matchAll(/^import (type )?.*?from '([^']+)'/gm)) {
+    const imports = /\b(?:import|export)\s+(type\s+)?(?:[^'";]*?\sfrom\s*)?['"]([^'"]+)['"]|\bimport\(\s*['"]([^'"]+)['"]\s*\)/g
+    for (const [, type, from, dynamic] of code.matchAll(imports)) {
       if (type) continue
-      assert.match(from, /^\.\//, `${file} imports ${from}`)
-      visit(from.slice(2))
+      const target = from ?? dynamic
+      assert.match(target, /^\.\//, `${file} imports ${target}`)
+      visit(target.slice(2))
     }
   }
   visit('dashboard.ts')
