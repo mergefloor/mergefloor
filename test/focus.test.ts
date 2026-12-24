@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { areaFinder, focus, readAreas, withTopicAreas, type Area } from '../src/focus.ts'
 import type { PullRequest } from '../src/metrics.ts'
 import { repoFilter } from '../src/pattern.ts'
-import { openStore } from '../src/store.ts'
+import { openStore } from '../src/node-db.ts'
 import { DAY, HOUR, presetSpan } from '../src/span.ts'
 
 const areas: Area[] = [

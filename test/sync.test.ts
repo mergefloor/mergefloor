@@ -4,7 +4,7 @@ import { createApp } from '../src/app.ts'
 import { type GitHub, RateLimited, retryTime } from '../src/github.ts'
 import type { PullRequest } from '../src/metrics.ts'
 import { DAY } from '../src/span.ts'
-import { openStore } from '../src/store.ts'
+import { openStore } from '../src/node-db.ts'
 import { createSyncer, DEFAULT_PACE, waitAfter } from '../src/sync.ts'
 
 const T = Date.now()
@@ -209,4 +209,13 @@ test('issues: the app reads each merged PR once', async () => {
   await createSyncer(github, store).sync()
   assert.equal(state.issueReads, 1)
   assert.deepEqual(store.issueLinks().map((l) => [l.repo, l.pr, l.number, l.mergedAt]), [['a/b', 1, 1, T - DAY]])
+})
+
+test('a page of a long first sync saves its PRs, and leaves the repo without a watermark', () => {
+  const store = openStore(':memory:')
+  store.addRepo('a/b')
+  store.savePage('a/b', [pr(1, T)], T)
+  store.savePage('a/gone', [pr(2, T)], T)
+  assert.deepEqual(store.prs(0).map((p) => p.number), [1])
+  assert.deepEqual([store.repos()[0].watermark, store.repos()[0].syncedAt], [null, T])
 })

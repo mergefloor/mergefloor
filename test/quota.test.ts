@@ -47,7 +47,6 @@ test('the graph shows the highest use in each step, and no value without a sampl
 })
 
 test('a low GraphQL quota switches the client to REST, and unchanged answers are free', async (t) => {
-  process.env.GITHUB_TOKEN = 'test'
   const reset = Math.floor(Date.now() / 1000) + 3600
   const asked: string[] = []
   t.mock.method(globalThis, 'fetch', async (url: string | URL, init?: RequestInit) => {
@@ -63,7 +62,7 @@ test('a low GraphQL quota switches the client to REST, and unchanged answers are
       number: 7, title: 't', html_url: 'u', draft: false, user: null, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-02T00:00:00Z', merged_at: null, closed_at: null,
     }], { headers })
   })
-  const github = createGitHub()
+  const github = createGitHub(async () => 'test')
   await github.quotas()
   assert.equal(github.way(), 'rest')
   const first = await github.lastUpdates(['a/b', 'a/gone'])

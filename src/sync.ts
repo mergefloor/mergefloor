@@ -44,7 +44,8 @@ const unchanged = (repo: Repo, newest: number | null | undefined) =>
   newest !== undefined && repo.watermark !== null && repo.syncedAt !== null &&
   (newest ?? 0) <= repo.watermark && repo.syncedAt - repo.watermark > SETTLE_MS
 
-async function syncRepo(github: GitHub, store: Store, repo: Repo) {
+/** Reads all changes of one repo since its last sync. */
+export async function syncRepo(github: GitHub, store: Store, repo: Repo) {
   const startedAt = Date.now()
   const since = repo.watermark ?? startedAt - HISTORY
   const seen = new Map<number, PullRequest>()
@@ -72,7 +73,7 @@ async function syncRepo(github: GitHub, store: Store, repo: Repo) {
 export function createSyncer(github: GitHub, store: Store, pace: Pace = DEFAULT_PACE) {
   let running: Promise<void> | null = null
   let again = false
-  let timer: NodeJS.Timeout | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
   let started = false
   let checkedAt: number | null = null
   let nextAt: number | null = null
@@ -202,7 +203,7 @@ export function createSyncer(github: GitHub, store: Store, pace: Pace = DEFAULT_
 
   function schedule(wait: number) {
     if (!started) return
-    clearTimeout(timer)
+    if (timer !== undefined) clearTimeout(timer)
     nextAt = Math.max(Date.now() + wait, pausedUntil)
     timer = setTimeout(() => void sync(), nextAt - Date.now())
   }
@@ -213,7 +214,7 @@ export function createSyncer(github: GitHub, store: Store, pace: Pace = DEFAULT_
       again = true
       return running
     }
-    clearTimeout(timer)
+    if (timer !== undefined) clearTimeout(timer)
     let cost = 0
     running = (async () => {
       emit('status')

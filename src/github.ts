@@ -1,5 +1,3 @@
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
 import { graphql, GraphqlResponseError } from '@octokit/graphql'
 import type { Inspection } from './line.ts'
 import type { Issue } from './lead.ts'
@@ -117,16 +115,10 @@ interface InspectNode {
   commits: { nodes: { commit: { statusCheckRollup: { state: string } | null } }[] }
 }
 
-/** Reads the token from the gh CLI for each call, so a new `gh auth login` needs no restart. */
-async function token(): Promise<string> {
-  if (process.env.GITHUB_TOKEN) return process.env.GITHUB_TOKEN
-  const { stdout } = await promisify(execFile)('gh', ['auth', 'token'])
-  return stdout.trim()
-}
-
 const time = (s: string | null) => (s === null ? null : Date.parse(s))
 
-export function createGitHub(): GitHub {
+/** `token` runs for each request, so it can give a new token when the old one ends. */
+export function createGitHub(token: () => Promise<string>): GitHub {
   const counters = { graphql: createCounters(), rest: createCounters() }
   let total = 0
   let recent: { at: number; cost: number; way: Way }[] = []
@@ -226,7 +218,7 @@ export function createGitHub(): GitHub {
   return {
     async quotas() {
       const res = await fetch('https://api.github.com/rate_limit', {
-        headers: { authorization: `bearer ${await token()}` }, signal: AbortSignal.timeout(10_000),
+        headers: { authorization: `bearer ${await token()}`, 'user-agent': 'mergefloor' }, signal: AbortSignal.timeout(10_000),
       })
       if (!res.ok) throw new Error(`GitHub quota request failed (${res.status})`)
       const { resources } = await res.json() as { resources: Record<string, { limit: number; remaining: number; reset: number }> }
