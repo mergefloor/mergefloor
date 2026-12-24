@@ -5,23 +5,14 @@ import { csrf } from 'hono/csrf'
 import { HTTPException } from 'hono/http-exception'
 import { secureHeaders } from 'hono/secure-headers'
 import { streamSSE } from 'hono/streaming'
-import { areaFinder, focus, OTHER, readAreas, withTopicAreas } from './focus.ts'
+import { buildDashboard, prsSince, readRequest, samplesSince } from './dashboard.ts'
+import { readAreas } from './focus.ts'
 import type { GitHub } from './github.ts'
-import { leadTimes } from './lead.ts'
-import { productionLine } from './line.ts'
-import { paceLine, summarize, tape } from './metrics.ts'
-import { isPattern, repoFilter, TRACKABLE } from './pattern.ts'
-import { LOOK_BACK, quotaGraph, runsOutAt } from './quota.ts'
-import { DAY, readSpan } from './span.ts'
 import { readPath } from './path.ts'
+import { isPattern, repoFilter, TRACKABLE } from './pattern.ts'
 import type { Store } from './store.ts'
 import type { Syncer } from './sync.ts'
-import { trends } from './trend.ts'
 
-const MAX_OPEN_ROWS = 1000
-/** The last merge of a repo can be before a short span, so read at least this much. */
-const LEAST_READ = 60 * DAY
-const TAPE_ROWS = 60
 const PING_MS = 25_000
 
 export function createApp(deps: { store: Store; github: GitHub; syncer: Syncer; hosts: string[]; root: string }) {
@@ -37,52 +28,15 @@ export function createApp(deps: { store: Store; github: GitHub; syncer: Syncer; 
   app.use(secureHeaders({ contentSecurityPolicy: { defaultSrc: ["'self'"], styleSrc: ["'self'", "'unsafe-inline'"], imgSrc: ["'self'", 'data:'] } }))
 
   app.get('/api/dashboard', (c) => {
-    const staleDays = Number(c.req.query('stale') ?? 3)
-    const areas = store.areas()
-    const tracked = store.repos()
-    const allAreas = withTopicAreas(areas, tracked)
-    const areaOf = areaFinder(allAreas, tracked)
-    const matches = repoFilter(c.req.query('filter') ?? '', areaOf)
     const now = Date.now()
-    const span = readSpan(c.req.query(), now)
-    if (typeof span === 'string') return c.json({ error: span }, 400)
-    if (!(staleDays > 0)) return c.json({ error: 'Bad stale value' }, 400)
-    const since = Math.min(span.start - (span.end - span.start), span.end - LEAST_READ)
-    const all = store.prs(since)
-    const byRepo = Map.groupBy(all, (p) => p.repo)
-    const repos = tracked.filter((r) => matches(r.name))
-    const prs = repos.flatMap((r) => byRepo.get(r.name) ?? [])
-    const activity = store.activity(since)
-    const open = prs.filter((p) => p.closedAt === null).sort((a, b) => a.updatedAt - b.updatedAt)
-    const recent = store.quotaSamples(now - LOOK_BACK, now)
-    const answer = {
-      now,
-      host: hostname(),
-      quota: {
-        points: quotaGraph(store.quotaSamples(span.start, span.end), span),
-        runsOutAt: { graphql: runsOutAt(recent, 'graphql', now), rest: runsOutAt(recent, 'rest', now) },
-      },
-      span,
-      historyLoads: tracked.filter((r) => r.watermark === null && r.syncedAt !== null).length,
-      patterns: store.patterns(),
-      tracked: tracked.map((r) => r.name),
-      sync: syncer.status(),
-      line: paceLine(prs, span),
-      tape: tape(prs, span.end, TAPE_ROWS),
-      total: summarize(prs, span, staleDays, activity),
-      repos: repos.map((r) => ({
-        name: r.name, syncedAt: r.syncedAt, error: r.error,
-        ...summarize(byRepo.get(r.name) ?? [], span, staleDays, activity),
-      })),
-      areas,
-      noArea: tracked.map((r) => r.name).filter((n) => areaOf(n) === OTHER),
-      topicAreas: allAreas.slice(areas.length).map((a) => a.name),
-      trends: trends(prs, activity, span, staleDays),
-      focus: focus(prs, repos.map((r) => r.name), allAreas, areaOf, span),
-      lead: leadTimes(prs, store.issueLinks(), span),
-      factory: productionLine(open, now),
-      open: open.slice(0, MAX_OPEN_ROWS),
+    const request = readRequest(c.req.query(), now)
+    if (typeof request === 'string') return c.json({ error: request }, 400)
+    const since = prsSince(request)
+    const data = {
+      repos: store.repos(), patterns: store.patterns(), areas: store.areas(), prs: store.prs(since), activity: store.activity(since),
+      issueLinks: store.issueLinks(), quotaSamples: store.quotaSamples(samplesSince(request, now), now),
     }
+    const answer = { ...buildDashboard(data, request, now), host: hostname(), sync: syncer.status() }
     // An agent can ask for one value, so it does not have to read the full answer.
     const path = c.req.query('path')
     if (path === undefined) return c.json(answer)
