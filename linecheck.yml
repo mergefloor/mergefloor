@@ -1,0 +1,12 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/tupe12334/linecheck/main/schema/linecheck.schema.json
+rules:
+  # Ratchet: already over the limit at adoption (1025 lines). Lower as it is split.
+  - pattern: "public/app.js"
+    warn: 400
+    error: 1050
+  - pattern: "**/*"
+    warn: 200
+    error: 400
+
+exclude:
+  - "pnpm-lock.yaml"
