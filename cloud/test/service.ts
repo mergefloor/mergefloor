@@ -70,7 +70,8 @@ async function outbound(request: MfRequest): Promise<MfResponse> {
   const url = new URL(request.url)
   if (url.pathname === '/graphql' && world.slowGraphql) await new Promise((r) => setTimeout(r, world.slowGraphql))
   const bearer = request.headers.get('authorization')?.replace(/^bearer /i, '') ?? ''
-  world.requests.push(`${request.method} ${url.pathname}`)
+  // A request of an installation ends with its id, so a test can count one account only.
+  world.requests.push(`${request.method} ${url.pathname}${bearer.startsWith('inst-') ? ` ${bearer.slice(5)}` : ''}`)
   if (!request.headers.get('user-agent')) return json({ message: 'User agent required' }, 403)
   if (url.pathname === '/login/oauth/access_token') {
     const { code, code_verifier } = await request.json() as { code: string; code_verifier: string }

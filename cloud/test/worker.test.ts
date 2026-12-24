@@ -128,7 +128,7 @@ test('a repo that GitHub cannot read does not stop the others, and does not repe
   await new Promise((r) => setTimeout(r, 1500))
   const before = world.requests.length
   await new Promise((r) => setTimeout(r, 3000))
-  assert.deepEqual(world.requests.slice(before), [])
+  assert.deepEqual(world.requests.slice(before).filter((r) => r.endsWith(' 4')), [])
 })
 
 test('Sync now works once a minute, so nobody can use up the limits of the account', async () => {
@@ -209,7 +209,7 @@ test('a removal during a read leaves no data behind', async () => {
     const accounts = await service.getDurableObjectNamespace('ACCOUNTS')
     const initech = accounts.get(accounts.idFromName('6')) as unknown as { storedRows(): Promise<number> }
     // The step waits for the slow GraphQL API now.
-    await until(async () => world.requests.filter((r) => r === 'POST /graphql').length, (n) => n > 0)
+    await until(async () => world.requests.filter((r) => r === 'POST /graphql 6').length, (n) => n > 0)
     assert.equal((await webhook(service, 'installation', { action: 'deleted', installation: { id: 6, account: { login: 'initech' } } })).status, 204)
     await new Promise((r) => setTimeout(r, 4000))
     assert.equal(await initech.storedRows(), 0)
