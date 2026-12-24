@@ -5,6 +5,7 @@ COPY package.json pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile --prod
 COPY src ./src
 COPY public ./public
+COPY LICENSE.md ./
 RUN mkdir /data && chown node /data
 USER node
 ENV HOST=0.0.0.0 DB_PATH=/data/mergefloor.db
