@@ -107,6 +107,8 @@ async function refresh() {
     if (id === requestId) {
       $('span-error').textContent = e.message
       $('span-error').hidden = false
+      // Before the first answer, the rest of the page is hidden, so the text goes to the top.
+      if (!data) $('sync-state').textContent = e.message
     }
   }
   // The longer views get no pushed updates, so ask again soon while a sync runs.
