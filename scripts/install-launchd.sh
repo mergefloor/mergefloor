@@ -24,9 +24,12 @@ if [ -f "$HOME/Library/LaunchAgents/$old.plist" ]; then
   for _ in $(seq 20); do launchctl print "$domain/$old" >/dev/null 2>&1 || break; sleep 0.5; done
   rm "$HOME/Library/LaunchAgents/$old.plist"
 fi
-if [ -d "$share/repo-pace" ] && [ ! -e "$share/mergefloor" ]; then
-  mv "$share/repo-pace" "$share/mergefloor"
-  for f in "$share"/mergefloor/repo-pace.db*; do [ -e "$f" ] && mv "$f" "${f/repo-pace.db/mergefloor.db}"; done || true
+# Move the database last, so a second run tries again after a failed move. The WAL files go first.
+if [ -f "$share/repo-pace/repo-pace.db" ] && [ ! -e "$share/mergefloor/mergefloor.db" ]; then
+  mkdir -p "$share/mergefloor"
+  for suffix in -wal -shm ""; do
+    [ -e "$share/repo-pace/repo-pace.db$suffix" ] && mv "$share/repo-pace/repo-pace.db$suffix" "$share/mergefloor/mergefloor.db$suffix"
+  done
 fi
 
 launchctl bootout "$domain/$label" 2>/dev/null || true

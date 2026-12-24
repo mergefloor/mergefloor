@@ -2,6 +2,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { serve } from '@hono/node-server'
 import { createApp } from './app.ts'
+import { defaultDbPath } from './db-path.ts'
 import { createGitHub } from './github.ts'
 import { openStore } from './store.ts'
 import { createSyncer, DEFAULT_PACE } from './sync.ts'
@@ -16,7 +17,7 @@ const pace = {
 }
 const extraHosts = (process.env.ALLOWED_HOSTS ?? '').split(',').filter(Boolean)
 
-const store = openStore(process.env.DB_PATH ?? join(homedir(), '.local/share/mergefloor/mergefloor.db'))
+const store = openStore(process.env.DB_PATH ?? defaultDbPath(homedir()))
 const github = createGitHub()
 const syncer = createSyncer(github, store, pace)
 const app = createApp({ store, github, syncer, hosts: ['localhost', '127.0.0.1', ...extraHosts], root: join(import.meta.dirname, '..') })

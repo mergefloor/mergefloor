@@ -124,6 +124,14 @@ docker run -d --name mergefloor --restart unless-stopped \
 
 Then open http://localhost:4870 and click **Choose repos**.
 
+To update from version 0.9 (named repo-pace), stop and remove the old container, then copy its data once:
+
+```sh
+docker rm -f repo-pace
+docker run --rm -v repo-pace:/from -v mergefloor:/to alpine sh -c \
+  'cp /from/repo-pace.db* /to/ && for f in /to/repo-pace.db*; do mv "$f" "/to/mergefloor.db${f#/to/repo-pace.db}"; done'
+```
+
 ### With Node
 
 You need Node 22.18 or newer, pnpm, and a `gh` login or `GITHUB_TOKEN`.
