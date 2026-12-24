@@ -1,3 +1,7 @@
 node_modules/
 *.db*
 .DS_Store
+cloud/dist/
+cloud/out/
+.wrangler/
+.dev.vars

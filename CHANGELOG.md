@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.0
+
+- The hosted version: sign-in with GitHub, a separate database for each installation, and webhooks. It is a private test.
+
 ## 0.10.4
 
 - CI scans the full Git history for secrets. Dependabot updates the dependencies once a week. The repository has `SECURITY.md`, `CONTRIBUTING.md` and this changelog.

@@ -45,7 +45,7 @@ const unchanged = (repo: Repo, newest: number | null | undefined) =>
   (newest ?? 0) <= repo.watermark && repo.syncedAt - repo.watermark > SETTLE_MS
 
 /** Reads all changes of one repo since its last sync. */
-export async function syncRepo(github: GitHub, store: Store, repo: Repo) {
+export async function syncRepo(github: GitHub, store: Pick<Store, 'saveSync'>, repo: Repo) {
   const startedAt = Date.now()
   const since = repo.watermark ?? startedAt - HISTORY
   const seen = new Map<number, PullRequest>()

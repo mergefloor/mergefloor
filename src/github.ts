@@ -10,7 +10,10 @@ interface PrNode {
   createdAt: string; updatedAt: string; mergedAt: string | null; closedAt: string | null
   author: { login: string } | null
 }
-interface Page<T> { nodes: T[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } }
+/** GitHub puts null in a list for an item that this app cannot read, so every list of nodes can have nulls. */
+const present = <T>(nodes: (T | null)[] | null | undefined): T[] => (nodes ?? []).filter((n): n is T => n !== null)
+
+interface Page<T> { nodes: (T | null)[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } }
 interface RateLimit { cost: number; remaining: number; resetAt: string }
 
 /** GitHub asked us to stop until a given time. */
@@ -99,7 +102,7 @@ const INSPECT_BATCH = 50
 
 const ISSUE_BATCH = 100
 const ISSUES = 'closingIssuesReferences(first:10) { nodes { url number title createdAt } }'
-interface IssuesNode { closingIssuesReferences: { nodes: { url: string; number: number; title: string; createdAt: string }[] } }
+interface IssuesNode { closingIssuesReferences: { nodes: ({ url: string; number: number; title: string; createdAt: string } | null)[] } }
 
 const TIMELINE_BATCH = 20
 const TIMELINE = `timelineItems(last:100) { nodes {
@@ -107,12 +110,12 @@ const TIMELINE = `timelineItems(last:100) { nodes {
   ${['HeadRefForcePushedEvent', 'ReadyForReviewEvent', 'ConvertToDraftEvent', 'LabeledEvent', 'ReopenedEvent', 'ReviewRequestedEvent',
     'RenamedTitleEvent', 'BaseRefChangedEvent'].map((t) => `... on ${t} { createdAt }`).join(' ')}
 } }`
-interface TimelineNode { timelineItems: { nodes: { createdAt?: string; commit?: { committedDate: string } }[] } }
+interface TimelineNode { timelineItems: { nodes: ({ createdAt?: string; commit?: { committedDate: string } | null } | null)[] } }
 
 const INSPECT = 'isDraft reviewDecision mergeable commits(last:1) { nodes { commit { statusCheckRollup { state } } } }'
 interface InspectNode {
   isDraft: boolean; reviewDecision: string | null; mergeable: string
-  commits: { nodes: { commit: { statusCheckRollup: { state: string } | null } }[] }
+  commits: { nodes: ({ commit: { statusCheckRollup: { state: string } | null } | null } | null)[] }
 }
 
 const time = (s: string | null) => (s === null ? null : Date.parse(s))
@@ -230,21 +233,21 @@ export function createGitHub(token: () => Promise<string>): GitHub {
     async issues(prs) {
       const found = await readPrs<IssuesNode>(prs, ISSUE_BATCH, ISSUES)
       return found.map(({ repo, number, node }) => ({
-        repo, number, issues: node.closingIssuesReferences.nodes.map((i) => ({ ...i, createdAt: Date.parse(i.createdAt) })),
+        repo, number, issues: present(node.closingIssuesReferences.nodes).map((i) => ({ ...i, createdAt: Date.parse(i.createdAt) })),
       }))
     },
     async timelines(prs) {
       const found = await readPrs<TimelineNode>(prs, TIMELINE_BATCH, TIMELINE)
       return found.map(({ repo, number, node }) => ({
         repo, number,
-        times: node.timelineItems.nodes.map((n) => n.createdAt ?? n.commit?.committedDate).filter((t) => t !== undefined).map((t) => Date.parse(t)),
+        times: present(node.timelineItems.nodes).map((n) => n.createdAt ?? n.commit?.committedDate).filter((t) => t !== undefined).map((t) => Date.parse(t)),
       }))
     },
     async inspect(prs) {
       const found = await readPrs<InspectNode>(prs, INSPECT_BATCH, INSPECT)
       return found.map(({ repo, number, node, readAt }) => ({
         repo, number, inspectedAt: readAt, isDraft: node.isDraft, reviewDecision: node.reviewDecision, mergeable: node.mergeable,
-        ci: node.commits.nodes[0]?.commit.statusCheckRollup?.state ?? null,
+        ci: present(node.commits.nodes)[0]?.commit?.statusCheckRollup?.state ?? null,
       }))
     },
     way,
@@ -270,7 +273,7 @@ export function createGitHub(token: () => Promise<string>): GitHub {
       })
       const { nodes, pageInfo } = data.repository.pullRequests
       return {
-        prs: nodes.map((n) => ({
+        prs: present(nodes).map((n) => ({
           repo, number: n.number, title: n.title, url: n.url, author: n.author?.login ?? 'ghost',
           isDraft: n.isDraft, reviewDecision: n.reviewDecision,
           createdAt: Date.parse(n.createdAt), updatedAt: Date.parse(n.updatedAt),
@@ -284,11 +287,11 @@ export function createGitHub(token: () => Promise<string>): GitHub {
       const found = new Map<string, number | null>()
       for (let i = 0; i < repos.length; i += PROBE_BATCH) {
         const batch = repos.slice(i, i + PROBE_BATCH)
-        const data = await queryAliases<{ pullRequests: { nodes: { updatedAt: string }[] } }>(batch.map((repo, n) =>
+        const data = await queryAliases<{ pullRequests: { nodes: ({ updatedAt: string } | null)[] } }>(batch.map((repo, n) =>
           repoField(`r${n}`, repo, 'pullRequests(first:1,orderBy:{field:UPDATED_AT,direction:DESC}) { nodes { updatedAt } }')))
         batch.forEach((repo, n) => {
           const answer = data[`r${n}`]
-          if (answer) found.set(repo, time(answer.pullRequests.nodes[0]?.updatedAt ?? null))
+          if (answer) found.set(repo, time(present(answer.pullRequests.nodes)[0]?.updatedAt ?? null))
         })
       }
       return found
@@ -306,12 +309,12 @@ export function createGitHub(token: () => Promise<string>): GitHub {
       const found: AvailableRepo[] = []
       let cursor: string | null = null
       do {
-        type R = { nameWithOwner: string; isPrivate: boolean; isFork: boolean; pushedAt: string | null; pullRequests: { totalCount: number }; repositoryTopics: { nodes: { topic: { name: string } }[] } }
+        type R = { nameWithOwner: string; isPrivate: boolean; isFork: boolean; pushedAt: string | null; pullRequests: { totalCount: number }; repositoryTopics: { nodes: ({ topic: { name: string } } | null)[] } }
         const data: { rateLimit: RateLimit; viewer: { repositories: Page<R> } } = await query(REPOS, { cursor })
         const { nodes, pageInfo } = data.viewer.repositories
-        found.push(...nodes.map((n) => ({
+        found.push(...present(nodes).map((n) => ({
           name: n.nameWithOwner, isPrivate: n.isPrivate, isFork: n.isFork, pushedAt: n.pushedAt, open: n.pullRequests.totalCount,
-          topics: n.repositoryTopics.nodes.map((t) => t.topic.name),
+          topics: present(n.repositoryTopics.nodes).map((t) => t.topic.name),
         })))
         cursor = pageInfo.hasNextPage ? pageInfo.endCursor : null
       } while (cursor)
