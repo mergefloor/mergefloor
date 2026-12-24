@@ -3,6 +3,7 @@
 ## 0.10.0
 
 - The app has the name MergeFloor. The Mac installer moves the data of the old `repo-pace` service.
+- Docker users copy the old `repo-pace` volume once, with the steps in the README. The new image does not read it.
 - `pnpm demo` starts the page with invented data.
 
 ## 0.9.0
