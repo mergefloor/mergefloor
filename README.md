@@ -154,6 +154,18 @@ scripts/install-launchd.sh
 The script starts the server at login and restarts it after a crash. To update, run `git pull`, then run the script again.
 The log is `~/Library/Logs/mergefloor.log`.
 
+## Hosted version
+
+The folder `cloud/` runs the same dashboard on Cloudflare Workers, at app.mergefloor.com. It is a private test now.
+
+- Each installation of the GitHub App has its own Durable Object, with its own SQLite database.
+- A person sees only the repos that GitHub shows to that person. The app asks GitHub again every 10 minutes.
+- Webhooks tell the app what changed. It then reads the change from GitHub, in steps of 36 requests at most.
+- The sign-in is one encrypted cookie. The server does not store who signed in, or their token.
+- When someone removes the app from an account, all data of that account is deleted.
+
+`pnpm test` runs the real Worker with a fake GitHub. A merge to `main` deploys it.
+
 ## Security
 
 The page has no login, and it shows data from your private repos. By default, only your own machine can open it.

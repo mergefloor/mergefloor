@@ -26,6 +26,9 @@ function canBeLive() {
   return span !== null && (['1h', '24h'].includes(span.window) || span.last <= DAY)
 }
 let liveOn = false
+/** The hosted version has a sign-in, and asks for new data instead of a stream. */
+const isCloud = document.documentElement.dataset.mode === 'cloud'
+const CLOUD_LIVE_MS = 20_000
 const isLive = () => liveOn && canBeLive()
 
 const STATUS = {
@@ -82,6 +85,7 @@ const rate = (n) => (n === 0 ? '0' : n < 0.1 ? n.toFixed(3) : n < 10 ? n.toFixed
 async function api(path, options) {
   const res = await fetch(path, options)
   const body = res.headers.get('content-type')?.includes('json') ? await res.json() : null
+  if (res.status === 401 && isCloud) location.reload()
   if (!res.ok) throw new Error(body?.error ?? `Request failed (${res.status})`)
   return body
 }
@@ -97,7 +101,7 @@ async function refresh() {
     if (id !== requestId) return // A newer request replaced this one.
     data = next
     $('span-error').hidden = true
-    if (!isLive()) live = data.sync
+    if (!isLive() || isCloud) live = data.sync
     render()
   } catch (e) {
     if (id === requestId) {
@@ -151,7 +155,7 @@ function renderSyncState() {
   if (waiting) parts.push(`${waiting} repos wait for the first sync`)
   node.dataset.state = live.pausedUntil ? 'paused' : isLive() ? 'live' : 'off'
   node.textContent = parts.join(' · ')
-  node.title = `GitHub points used by this app in the last hour: ${live.spentLastHour.graphql} GraphQL, ${live.spentLastHour.rest} REST. Budget for live checks: ${live.hourlyBudget} per hour.`
+  if (live.spentLastHour) node.title = `GitHub points used by this app in the last hour: ${live.spentLastHour.graphql} GraphQL, ${live.spentLastHour.rest} REST. Budget for live checks: ${live.hourlyBudget} per hour.`
   renderQuotas()
 }
 
@@ -221,8 +225,8 @@ function infoText({ name, path, value, meaning, unit, filter = $('filter').value
     `Repos: ${filter || 'all tracked repos'}`,
     `Meaning: ${meaning}`,
     `Page: ${page}`,
-    `Read it again (run this on the computer ${data.host}): curl -s '${location.origin}/api/dashboard?${query}'`,
-    ...(unit ? [`Unit in the answer: ${unit}`] : []),
+    ...(isCloud ? [] : [`Read it again (run this on the computer ${data.host}): curl -s '${location.origin}/api/dashboard?${query}'`]),
+    ...(unit && !isCloud ? [`Unit in the answer: ${unit}`] : []),
   ].join('\n')
 }
 
@@ -690,7 +694,7 @@ function renderQuotaChart() {
   const { quotas, spentLastHour, way } = data.sync
   const names = { graphql: 'GraphQL', rest: 'REST' }
   const parts = [way ? `This app now uses ${names[way]}.` : 'Both quotas are low, so this app waits.',
-    `It used ${spentLastHour.graphql} GraphQL and ${spentLastHour.rest} REST points in the last hour.`]
+    spentLastHour ? `It used ${spentLastHour.graphql} GraphQL and ${spentLastHour.rest} REST points in the last hour.` : '']
   const warnings = Object.keys(names).filter((w) => runsOutAt[w])
     .map((w) => `⚠ ${names[w]} runs out at about ${clock(runsOutAt[w])} at this speed. It resets at ${clock(quotas[w].resetAt)}. `)
   $('quota-verdict').replaceChildren(...warnings.map((textContent) => el('strong', { className: 'bad', textContent })), parts.join(' '))
@@ -1005,7 +1009,7 @@ function connect() {
   toggle.title = canBeLive() ? 'Checks GitHub more often, and shows the ticker, the pace line and the live tape' : 'Live needs a period of 24 hours or less that ends now'
   if (document.hidden) return
   refresh()
-  if (!isLive()) return
+  if (!isLive() || isCloud) return
   source = new EventSource('/api/live')
   const read = (e) => { live = JSON.parse(e.data); renderSyncState() }
   source.addEventListener('status', read)
@@ -1021,5 +1025,6 @@ document.addEventListener('visibilitychange', connect)
 setInterval(() => { if (!document.hidden && data) renderSyncState() }, 1000)
 // The periods move with time, so the numbers change even when no PR does.
 setInterval(() => { if (!document.hidden) refresh() }, REFRESH_MS)
+if (isCloud) setInterval(() => { if (!document.hidden && isLive()) refresh() }, CLOUD_LIVE_MS)
 try { readLink() } catch { /* The link has a value that is not valid, so the page shows the last view. */ }
 connect()

@@ -1,6 +1,6 @@
 {
   "name": "mergefloor",
-  "version": "0.10.7",
+  "version": "0.11.0",
   "private": true,
   "description": "See the pace of your software factory, and what blocks it",
   "license": "FSL-1.1-ALv2",
@@ -11,8 +11,9 @@
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning src/server.ts",
     "demo": "node --disable-warning=ExperimentalWarning src/demo.ts",
-    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.ts",
-    "typecheck": "tsc --noEmit"
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.ts cloud/test/*.test.ts",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p cloud",
+    "cloud:check": "wrangler deploy --dry-run --outdir cloud/out"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.13",
@@ -21,7 +22,11 @@
     "hono": "^5.0.5"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261217.1",
     "@types/node": "^22.20.8",
-    "typescript": "^7.1.2"
+    "jose": "^6.3.1",
+    "miniflare": "5.20261217.1",
+    "typescript": "^7.1.2",
+    "wrangler": "^4.177.0"
   }
 }
