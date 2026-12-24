@@ -16,7 +16,7 @@ export const world = {
     4: { account: 'hooli', repos: { 'hooli/good': { prs: 1 }, 'hooli/broken': { prs: 1, isBroken: true } } }, 5: { account: 'gone', repos: {} }, 6: { account: 'initech', repos: { 'initech/app': { prs: 3 } } } } as Record<number, { account: string; repos: Record<string, FakeRepo> }>,
   people: {
     ada: { id: 11, sees: { 1: ['acme/web', 'acme/secret-plan'] } }, bob: { id: 12, sees: { 1: ['acme/web'] } },
-    gil: { id: 13, sees: { 2: ['globex/rocket'] } }, sam: { id: 14, sees: { 3: ['stranger/x'] } }, hal: { id: 15, sees: { 4: ['hooli/good', 'hooli/broken'] } }, ivy: { id: 16, sees: { 6: ['initech/app'] } },
+    gil: { id: 13, sees: { 2: ['globex/rocket'] } }, sam: { id: 14, sees: { 3: ['stranger/x'] } }, hal: { id: 15, sees: { 4: ['hooli/good', 'hooli/broken'] } }, ivy: { id: 16, sees: { 6: ['initech/app'] } }, dee: { id: 17, sees: { 1: ['acme/web'] } },
   } as Record<string, { id: number; sees: Record<number, string[]> }>,
   requests: [] as string[],
   endedTokens: [] as string[],
@@ -96,6 +96,7 @@ async function outbound(request: MfRequest): Promise<MfResponse> {
     world.endedTokens.push((await request.json() as { access_token: string }).access_token)
     return new MfResponse(null, { status: 204 })
   }
+  if (world.endedTokens.includes(bearer)) return json({ message: 'Bad credentials' }, 401)
   const person = world.people[bearer.replace(/^user-/, '')]
   if (!person) return json({ message: 'Bad credentials' }, 401)
   if (url.pathname === '/user') return json({ id: person.id, login: bearer.slice(5) })

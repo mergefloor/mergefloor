@@ -19,6 +19,10 @@ export const MAX_AREAS = 7
 const TOPIC = 'topic:'
 const TOPIC_RULE = /^topic:[a-z0-9][a-z0-9-]*$/
 
+/** One area can hold many patterns, but not so many that its row is too big for the database. */
+const MAX_PATTERNS = 50
+const MAX_PATTERN_LENGTH = 100
+
 const split = (patterns: string) => patterns.split(',').map((s) => s.trim()).filter(Boolean)
 
 /** Checks areas from the page. Returns a text when something is wrong. */
@@ -34,6 +38,7 @@ export function readAreas(input: unknown): Area[] | string {
     if (names.has(name.toLowerCase())) return `The name ${name} is not available. Use a different name`
     names.add(name.toLowerCase())
     const parts = typeof item.patterns === 'string' ? split(item.patterns) : []
+    if (parts.length > MAX_PATTERNS || parts.some((p) => p.length > MAX_PATTERN_LENGTH)) return `${name}: use at most ${MAX_PATTERNS} patterns of ${MAX_PATTERN_LENGTH} characters`
     const wrong = parts.find((p) => !TRACKABLE.test(p) && !TOPIC_RULE.test(p))
     if (!parts.length || wrong) return `${name}: use owner/repo, owner/name-* or topic:name${wrong ? `, not ${wrong}` : ''}`
     const slot = Number.isInteger(item.slot) && (item.slot as number) >= 0 && (item.slot as number) < MAX_AREAS && !used.has(item.slot as number)

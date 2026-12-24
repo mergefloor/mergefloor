@@ -56,27 +56,30 @@ export class Account extends DurableObject<Env> {
 
   /** The repos that GitHub shows to this person. Null when GitHub shows none. */
   private async reposFor(person: Person): Promise<Set<string> | null> {
+    // A removal can replace the store while this waits for GitHub, so the answer must go to the store that asked.
+    const store = this.store
     const key = `access:${person.userId}`
-    const known = this.store.doc.get<{ repos: string[]; at: number }>(key)
+    const known = store.doc.get<{ repos: string[]; at: number }>(key)
     if (known && known.at > Date.now() - ACCESS_MS) return new Set(known.repos)
-    const installation = this.store.doc.get<number>('installation')
+    const installation = store.doc.get<number>('installation')
     if (installation === null) return null
     try {
       const repos = await reposOf(person.token, installation)
       if (repos.length === 0) throw new GitHubError(404, 'No repos')
-      this.store.doc.set(key, { repos, at: Date.now() })
-      this.store.flush()
+      store.doc.set(key, { repos, at: Date.now() })
+      store.flush()
       return new Set(repos)
     } catch (e) {
       // Remove the old answer, so a person without access cannot use it. Other errors go to the page.
       if (e instanceof GitHubError && [401, 403, 404].includes(e.status)) {
-        this.store.doc.remove(key)
-        this.store.flush()
+        store.doc.remove(key)
+        store.flush()
         return null
       }
       throw e
     }
   }
+
 
   private areasOf(userId: number): Area[] {
     return this.store.doc.get<Area[]>(`areas:${userId}`) ?? []
@@ -118,6 +121,12 @@ export class Account extends DurableObject<Env> {
       pausedUntil: nextAt !== null && steppedAt !== null && nextAt - steppedAt > 35 * MINUTE && nextAt > now ? nextAt : null,
       quotas: this.store.doc.get<Quotas>('quotas'), way: 'graphql',
     }
+  }
+
+  /** Forgets what this person could see, so a copy of the session cookie of a signed-out person gets nothing. */
+  async forget(userId: number): Promise<void> {
+    this.store.doc.remove(`access:${userId}`)
+    this.store.flush()
   }
 
   async setAreas(person: Person, input: unknown): Promise<Answer> {

@@ -191,3 +191,22 @@ test('a removal during a read leaves no data behind', async () => {
     world.slowGraphql = 0
   }
 })
+
+test('a copy of the cookie of a person who signed out gets no data, also while the answer of GitHub is still fresh', async () => {
+  const carl = createBrowser(service)
+  await carl.signIn('dee')
+  assert.equal((await carl.dashboard()).status, 200)
+  const copy = createBrowser(service)
+  copy.cookies.set('__Host-session', carl.cookies.get('__Host-session')!)
+  assert.equal((await copy.dashboard()).status, 200)
+  await carl.go('/logout', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' } })
+  assert.equal((await copy.dashboard()).status, 403)
+})
+
+test('an area cannot be so large that the database refuses its row', async () => {
+  const ada = await signedIn('ada')
+  const patterns = Array.from({ length: 200_000 }, (_, i) => `acme/repo-${i}`).join(',')
+  const put = await ada.go('/api/areas', { method: 'PUT', body: JSON.stringify([{ name: 'Huge', patterns }]), headers: { 'content-type': 'application/json' } })
+  assert.equal(put.status, 400)
+  assert.equal((await ada.dashboard()).status, 200)
+})

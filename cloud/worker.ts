@@ -77,7 +77,10 @@ app.get('/auth/callback', async (c) => {
 
 app.post('/logout', async (c) => {
   const session = await open<Session>(c.env, 'session', getCookie(c, SESSION_COOKIE))
-  if (session) await endToken(c.env, session.token)
+  if (session) {
+    await Promise.all(session.installations.map((i) => c.env.ACCOUNTS.get(c.env.ACCOUNTS.idFromName(String(i.id))).forget(session.userId)))
+    await endToken(c.env, session.token)
+  }
   for (const name of [SESSION_COOKIE, ACCOUNT_COOKIE]) deleteCookie(c, name, COOKIE)
   return c.redirect('/', 303)
 })
