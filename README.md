@@ -177,4 +177,6 @@ Do not open the port to a network. For access from other devices, use a proxy wi
 
 ## License
 
-MIT
+[FSL-1.1-ALv2](LICENSE.md). This is a source available license. It is not an open source license.
+
+You can use, copy, change and self-host the code. You can use it inside a company. You cannot offer it as a commercial product or service that competes with MergeFloor. Each version becomes Apache 2.0 two years after its release. Versions before this change stay under MIT.
