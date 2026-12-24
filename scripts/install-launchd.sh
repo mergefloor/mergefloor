@@ -16,14 +16,26 @@ gh auth token >/dev/null || { echo "Run 'gh auth login' first." >&2; exit 1; }
 cd "$root"
 pnpm install --frozen-lockfile --prod
 
-# The app was named repo-pace before version 0.10.0. Stop the old agent and take its data.
+# The app was named repo-pace before version 0.10.0. Stop it and this app, so that they free the port.
 old=io.github.tupe12334.repo-pace
-share=$HOME/.local/share
-if [ -f "$HOME/Library/LaunchAgents/$old.plist" ]; then
-  launchctl bootout "$domain/$old" 2>/dev/null || true
-  for _ in $(seq 20); do launchctl print "$domain/$old" >/dev/null 2>&1 || break; sleep 0.5; done
-  rm "$HOME/Library/LaunchAgents/$old.plist"
+oldplist=$HOME/Library/LaunchAgents/$old.plist
+for name in "$old" "$label"; do
+  launchctl bootout "$domain/$name" 2>/dev/null || true
+  for _ in $(seq 20); do launchctl print "$domain/$name" >/dev/null 2>&1 || break; sleep 0.5; done
+done
+
+# Check the port before any change. Another process on the port can have the old database open.
+if lsof -nP -iTCP:"$port" -sTCP:LISTEN; then
+  echo "Port $port is in use. Stop that process, then run this script again." >&2
+  for file in "$oldplist" "$plist"; do
+    [ ! -f "$file" ] || launchctl bootstrap "$domain" "$file" || true
+  done
+  exit 1
 fi
+
+# Remove the old agent and take its data.
+share=$HOME/.local/share
+rm -f "$oldplist"
 # Move the database last, so a second run tries again after a failed move. The WAL files go first.
 if [ -f "$share/repo-pace/repo-pace.db" ] && [ ! -e "$share/mergefloor/mergefloor.db" ]; then
   mkdir -p "$share/mergefloor"
@@ -31,10 +43,6 @@ if [ -f "$share/repo-pace/repo-pace.db" ] && [ ! -e "$share/mergefloor/mergefloo
     [ -e "$share/repo-pace/repo-pace.db$suffix" ] && mv "$share/repo-pace/repo-pace.db$suffix" "$share/mergefloor/mergefloor.db$suffix"
   done
 fi
-
-launchctl bootout "$domain/$label" 2>/dev/null || true
-for _ in $(seq 20); do launchctl print "$domain/$label" >/dev/null 2>&1 || break; sleep 0.5; done
-if lsof -nP -iTCP:"$port" -sTCP:LISTEN; then echo "Port $port is in use." >&2; exit 1; fi
 
 cat > "$plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
