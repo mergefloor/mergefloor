@@ -129,7 +129,7 @@ To update from version 0.9 (named repo-pace), stop and remove the old container,
 ```sh
 docker rm -f repo-pace
 docker run --rm -v repo-pace:/from -v mergefloor:/to alpine sh -c \
-  'cp /from/repo-pace.db* /to/ && for f in /to/repo-pace.db*; do mv "$f" "/to/mergefloor.db${f#/to/repo-pace.db}"; done'
+  'cp /from/repo-pace.db* /to/ && for f in /to/repo-pace.db*; do mv "$f" "/to/mergefloor.db${f#/to/repo-pace.db}"; done && chown -R 1000:1000 /to'
 ```
 
 ### With Node
@@ -169,7 +169,7 @@ Do not open the port to a network. For access from other devices, use a proxy wi
 | `HOST` | `127.0.0.1` | Listen address. See Security |
 | `LIVE_SECONDS` | `30` | Shortest time between checks while the live view is on and visible |
 | `HOURLY_BUDGET` | `600` | Most GitHub points per hour for live checks |
-| `DB_PATH` | `~/.local/share/mergefloor/mergefloor.db` | Database file |
+| `DB_PATH` | `~/.local/share/mergefloor/mergefloor.db` | Database file. If only the old `~/.local/share/repo-pace/repo-pace.db` exists, the app keeps using it until you move it |
 | `ALLOWED_HOSTS` | none | More host names, comma-separated, for a proxy such as `tailscale serve` |
 | `GITHUB_TOKEN` | from `gh auth token` | GitHub token |
 
