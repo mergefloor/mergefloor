@@ -2,7 +2,7 @@
 
 use serde::Serialize;
 
-use crate::Millis;
+use crate::{Millis, error::SpanError};
 
 pub const MINUTE: Millis = 60_000;
 pub const HOUR: Millis = 60 * MINUTE;
@@ -93,28 +93,27 @@ impl Span {
     ///
     /// # Errors
     ///
-    /// A text for the person when the span is not valid.
-    pub fn read(query: SpanQuery, now: Millis) -> Result<Self, String> {
-        const NOT_VALID: &str = "The time span is not valid";
+    /// A [`SpanError`] with a text for the person when the span is not valid.
+    pub fn read(query: SpanQuery, now: Millis) -> Result<Self, SpanError> {
         let (start, end) = match (query.last, query.from) {
             (None, None) => {
                 let name = query.window.unwrap_or("7d");
-                return Self::preset(name, now).ok_or_else(|| format!("Unknown window {name}"));
+                return Self::preset(name, now).ok_or_else(|| SpanError::UnknownWindow(name.to_string()));
             }
-            (Some(last), _) => (now - parse_millis(last).ok_or(NOT_VALID)?, now),
+            (Some(last), _) => (now - parse_millis(last).ok_or(SpanError::NotValid)?, now),
             (None, Some(from)) => {
                 let end = match query.to.filter(|to| !to.is_empty()) {
-                    Some(to) => parse_millis(to).ok_or(NOT_VALID)?.min(now),
+                    Some(to) => parse_millis(to).ok_or(SpanError::NotValid)?.min(now),
                     None => now,
                 };
-                (parse_millis(from).ok_or(NOT_VALID)?, end)
+                (parse_millis(from).ok_or(SpanError::NotValid)?, end)
             }
         };
         if end - start < SHORTEST {
-            return Err("The time span must be 5 minutes or longer, and the start must be before the end".into());
+            return Err(SpanError::TooShort);
         }
         if start < now - OLDEST_START {
-            return Err("The start can be one year ago at most".into());
+            return Err(SpanError::TooOld);
         }
         Ok(Self::new(start, end))
     }
@@ -132,13 +131,13 @@ impl Span {
 
     #[must_use]
     pub fn bucket_count(&self) -> usize {
-        (self.length() as u64).div_ceil(self.bucket as u64) as usize
+        (self.length().max(0) as u64).div_ceil(self.bucket as u64) as usize
     }
 
-    /// The bucket of a time that is in the span.
+    /// The bucket of a time that is in the span. A time before the start gives the first bucket.
     #[must_use]
     pub fn bucket_at(&self, time: Millis) -> usize {
-        (((time - self.start) / self.bucket) as usize).min(self.bucket_count() - 1)
+        (((time - self.start).max(0) / self.bucket) as usize).min(self.bucket_count().saturating_sub(1))
     }
 
     #[must_use]
@@ -146,9 +145,12 @@ impl Span {
         is_in(time, self.start, self.end)
     }
 
-    /// `count + 1` times from the start to the end, with equal steps.
+    /// `count + 1` times from the start to the end, with equal steps. With a count of 0 it is the start alone.
     #[must_use]
     pub fn points(&self, count: usize) -> Vec<f64> {
+        if count == 0 {
+            return vec![self.start as f64];
+        }
         (0..=count).map(|i| self.start as f64 + (i as f64 * self.length() as f64) / count as f64).collect()
     }
 }

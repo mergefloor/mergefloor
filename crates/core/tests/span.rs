@@ -1,6 +1,7 @@
 use mergefloor_core::{
     Millis,
-    span::{DAY, HOUR, MINUTE, Span, SpanQuery},
+    error::SpanError,
+    span::{DAY, HOUR, MINUTE, Span, SpanQuery, hours, is_in},
 };
 
 const NOW: Millis = 10_000 * DAY;
@@ -45,4 +46,40 @@ fn all_lengths_give_a_chart_with_60_bars_or_fewer() {
         let count = Span::new(NOW - length, NOW).bucket_count();
         assert!((5..=60).contains(&count), "{length}: {count}");
     }
+}
+
+#[test]
+fn errors_say_what_is_wrong() {
+    let read = |query| Span::read(query, NOW).unwrap_err();
+    assert_eq!(read(SpanQuery { window: Some("2h"), ..SpanQuery::default() }).to_string(), "Unknown window 2h");
+    assert_eq!(read(last("x")), SpanError::NotValid);
+    assert_eq!(read(last("1000")), SpanError::TooShort);
+    assert_eq!(read(last(&(400 * DAY).to_string())), SpanError::TooOld);
+}
+
+#[test]
+fn a_period_holds_its_end_and_not_its_start() {
+    let span = Span::new(NOW - DAY, NOW);
+    assert!(!span.holds(NOW - DAY) && span.holds(NOW - DAY + 1) && span.holds(NOW) && !span.holds(NOW + 1));
+    assert!(is_in(5, 4, 5) && !is_in(4, 4, 5));
+    assert_eq!(span.previous_start(), NOW - 2 * DAY);
+    assert!((hours(span.length()) - 24.0).abs() < f64::EPSILON);
+}
+
+#[test]
+fn a_time_goes_to_a_bucket_inside_the_chart() {
+    let span = Span::new(NOW - DAY, NOW);
+    assert_eq!(span.bucket_at(NOW - 2 * DAY), 0);
+    assert_eq!(span.bucket_at(NOW - DAY), 0);
+    assert_eq!(span.bucket_at(NOW), span.bucket_count() - 1);
+    let empty = Span::new(NOW, NOW);
+    assert_eq!((empty.bucket_count(), empty.bucket_at(NOW)), (0, 0));
+}
+
+#[test]
+fn points_run_from_the_start_to_the_end() {
+    let span = Span::new(NOW - DAY, NOW);
+    let points = span.points(4);
+    assert_eq!((points.len(), points[0], points[4]), (5, span.start as f64, span.end as f64));
+    assert_eq!(span.points(0), vec![span.start as f64]);
 }
