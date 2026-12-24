@@ -179,4 +179,12 @@ Do not open the port to a network. For access from other devices, use a proxy wi
 
 [FSL-1.1-ALv2](LICENSE.md). This is a source available license. It is not an open source license.
 
-You can use, copy, change and self-host the code. You can use it inside a company. You cannot offer it as a commercial product or service that competes with MergeFloor. Each version becomes Apache 2.0 two years after its release. Versions before this change stay under MIT.
+You can use, copy, change and self-host the code. You can use it inside a company, for teaching and for research.
+
+You cannot make MergeFloor available to others in a commercial product or service that competes with it. A product or service competes when it:
+
+- replaces MergeFloor,
+- replaces another product or service of ours that uses MergeFloor, or
+- does the same, or nearly the same, as MergeFloor.
+
+Each version becomes Apache 2.0 two years after its release. Versions before this change stay under MIT.
