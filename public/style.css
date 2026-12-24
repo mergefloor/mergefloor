@@ -188,3 +188,14 @@ body .plot.quota-plot { height: 180px }
 #live-toggle[aria-pressed=true] { border-color: var(--good) }
 #live-toggle:disabled { opacity: .5; cursor: not-allowed }
 #span-error { margin: 0; flex-basis: 100% }
+
+#lead-note { margin: 6px 0 12px; color: var(--ink-2) }
+#lead-body { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 24px }
+#lead-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px }
+#lead-body h3 { margin-top: 0 }
+#lead-slow { list-style: none; margin: 0; padding: 0 }
+#lead-slow li { display: grid; grid-template-columns: 62px minmax(0, 1fr); gap: 10px; padding: 5px 0; border-bottom: 1px solid var(--grid) }
+#lead-slow a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: none }
+#lead-slow a:hover { text-decoration: underline }
+@media (max-width: 1000px) { #lead-body { grid-template-columns: minmax(0, 1fr) } }
+@media (max-width: 520px) { #lead-tiles { grid-template-columns: minmax(0, 1fr) } }

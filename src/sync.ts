@@ -19,6 +19,9 @@ const SETTLE_MS = 10 * SECOND
 /** PRs per check for the one-time read of old timelines. 300 PRs cost 15 points. */
 const TIMELINES_PER_PASS = 300
 
+/** Merged PRs per check for the read of closed issues. 1,000 PRs cost 10 points. */
+const ISSUES_PER_PASS = 1000
+
 export interface Pace {
   /** Shortest time between checks while someone looks at the page. */
   liveMs: number
@@ -160,6 +163,16 @@ export function createSyncer(github: GitHub, store: Store, pace: Pace = DEFAULT_
     }
     if (!mustPause() && github.way() === 'graphql') {
       const now = Date.now()
+      const merged = store.prsWithoutIssues(ISSUES_PER_PASS)
+      try {
+        if (merged.length) {
+          store.saveIssues(merged, await github.issues(merged), now)
+          if (merged.length === ISSUES_PER_PASS) again = true
+          emit('change')
+        }
+      } catch (e) {
+        failed('Read of closed issues', e)
+      }
       const asked = store.prsWithoutTimeline(DAY, now - HISTORY, now, TIMELINES_PER_PASS)
       const start = github.spent()
       try {

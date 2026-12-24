@@ -120,6 +120,7 @@ function render() {
   renderTiles()
   renderFocus()
   if (isLive()) { renderPace(); renderTicker(); renderTape() }
+  renderLead()
   renderLine()
   renderChart()
   renderQuotaChart()
@@ -238,24 +239,39 @@ function mini(values, format, note, zero) {
 /** True when the period ended before now. */
 const isPast = () => data.now - data.span.end > 60_000
 
+function make(label, value, note, values, format, zero, title, hero) {
+  return el('div', { className: hero ? 'tile hero' : 'tile', title },
+    el('div', { className: 'label', textContent: label }), el('div', { className: 'value', textContent: value }), note, mini(values, format, note, zero))
+}
+
+function renderLead() {
+  const { issues, mergedPrs, linkedPrs, current, previous, line, slowest } = data.lead
+  $('lead-body').hidden = issues === 0
+  const cover = `${linkedPrs} of ${mergedPrs} merged PRs (${mergedPrs ? Math.round((100 * linkedPrs) / mergedPrs) : 0}%) close an issue on GitHub`
+  $('lead-note').textContent = issues === 0
+    ? `No times for this period: ${cover}. Write “Closes #12” in a PR to link its issue.`
+    : `Time from the start of an issue to the merge of the PR that closes it, for ${issues} issue${issues === 1 ? '' : 's'}. ${cover}.`
+      + (issues < 100 ? ' With fewer than 100 issues, p99 is the slowest issue.' : '')
+  if (issues === 0) return
+  const trail = `In the ${data.span.trailLabel} before each point`
+  const tile = (label, key) => make(label, duration(current[key]), delta(current[key], previous[key], duration, false), line[key], duration, true, trail)
+  $('lead-tiles').replaceChildren(tile('Median (p50)', 'p50'), tile('p95', 'p95'), tile('p99', 'p99'))
+  $('lead-slow').replaceChildren(...slowest.map((i) => el('li', {},
+    el('strong', { textContent: duration(i.mergedAt - i.createdAt) }),
+    el('a', { href: i.url, target: '_blank', rel: 'noreferrer', title: `${i.title} (closed by ${i.repo}#${i.pr})` },
+      i.title, el('span', { className: 'sub', textContent: ` ${i.repo.split('/')[1]}#${i.number}` })))))
+}
+
 function renderTiles() {
   const { current: c, previous: p, open, stale } = data.total
   const t = data.trends
   const past = isPast()
   const trail = `In the ${data.span.trailLabel} before each point`
-  const tile = (label, value, note, graph, hero) => el('div', { className: hero ? 'tile hero' : 'tile' },
-    el('div', { className: 'label', textContent: label }), el('div', { className: 'value', textContent: value }), note, graph)
   /** The change since the start of the period. For open and stale PRs, more is worse. */
   const since = (values, extra) => {
     const d = values.at(-1) - values[0]
     return el('div', { className: 'note' },
       el('span', { className: d > 0 ? 'bad' : d < 0 ? 'good' : '', textContent: d ? `${d > 0 ? '▲' : '▼'} ${Math.abs(d)}` : 'No change' }), ` in this period${extra}`)
-  }
-  const make = (label, value, note, values, format, zero, title, hero) => {
-    const graph = mini(values, format, note, zero)
-    const node = tile(label, value, note, graph, hero)
-    node.title = title
-    return node
   }
   $('tiles').replaceChildren(
     make('Merged PRs per hour', rate(c.mergedPerHour), delta(c.mergedPerHour, p.mergedPerHour, rate, true), t.perHour, (v) => `${rate(v)} PR/h`, true, trail, true),

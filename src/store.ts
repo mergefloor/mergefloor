@@ -2,6 +2,7 @@ import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { Area } from './focus.ts'
+import type { Issue, IssueLink } from './lead.ts'
 import { station, type Inspection } from './line.ts'
 import { prKey, type Activity, type PullRequest, type StoredPr } from './metrics.ts'
 import { QUOTA_HISTORY, type Quotas, type QuotaSample } from './quota.ts'
@@ -31,6 +32,11 @@ export function openStore(path: string) {
     CREATE TABLE IF NOT EXISTS patterns (pattern TEXT PRIMARY KEY COLLATE NOCASE) STRICT;
     CREATE TABLE IF NOT EXISTS areas (name TEXT PRIMARY KEY COLLATE NOCASE, patterns TEXT NOT NULL, slot INTEGER NOT NULL UNIQUE) STRICT;
     CREATE TABLE IF NOT EXISTS quotas (at INTEGER PRIMARY KEY, graphql TEXT NOT NULL, rest TEXT NOT NULL) STRICT;
+    CREATE TABLE IF NOT EXISTS issues (
+      repo TEXT NOT NULL COLLATE NOCASE REFERENCES repos(name) ON DELETE CASCADE, pr INTEGER NOT NULL,
+      url TEXT NOT NULL, number INTEGER NOT NULL, title TEXT NOT NULL, createdAt INTEGER NOT NULL,
+      PRIMARY KEY (repo, pr, url)
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS activity (
       repo TEXT NOT NULL COLLATE NOCASE REFERENCES repos(name) ON DELETE CASCADE, number INTEGER NOT NULL, at INTEGER NOT NULL,
       PRIMARY KEY (repo, number, at)
@@ -64,6 +70,10 @@ export function openStore(path: string) {
   // Databases from before version 0.7.0 have 60 days of history. Read each repo again to get all of it.
   if (Number(db.prepare('PRAGMA user_version').get()!.user_version) < 1) {
     db.exec('UPDATE repos SET watermark = NULL; PRAGMA user_version = 1')
+  }
+  // Databases from before version 0.8.0 do not have this column.
+  if (!db.prepare('PRAGMA table_info(prs)').all().some((c) => c.name === 'issuesAt')) {
+    db.exec('ALTER TABLE prs ADD COLUMN issuesAt INTEGER')
   }
   const logActivity = db.prepare('INSERT OR IGNORE INTO activity VALUES (?, ?, ?)')
   const upsert = db.prepare(`
@@ -152,6 +162,25 @@ export function openStore(path: string) {
       }
     },
     openPrs: () => db.prepare('SELECT repo, number FROM prs WHERE closedAt IS NULL ORDER BY repo').all() as unknown as { repo: string; number: number }[],
+    /** Merged PRs whose issues the app did not read yet, newest first. */
+    prsWithoutIssues: (limit: number) =>
+      db.prepare('SELECT repo, number FROM prs WHERE mergedAt IS NOT NULL AND issuesAt IS NULL ORDER BY mergedAt DESC LIMIT ?')
+        .all(limit) as unknown as { repo: string; number: number }[],
+    /** Saves issues, and marks all asked PRs, so a refused PR is not asked again and again. */
+    saveIssues(asked: { repo: string; number: number }[], found: { repo: string; number: number; issues: Issue[] }[], now: number) {
+      db.exec('BEGIN')
+      try {
+        const save = db.prepare('INSERT OR REPLACE INTO issues VALUES (?, ?, ?, ?, ?, ?)')
+        for (const f of found) if (has.get(f.repo)) for (const i of f.issues) save.run(f.repo, f.number, i.url, i.number, i.title, i.createdAt)
+        for (const p of asked) db.prepare('UPDATE prs SET issuesAt = ? WHERE repo = ? AND number = ?').run(now, p.repo, p.number)
+        db.exec('COMMIT')
+      } catch (e) {
+        db.exec('ROLLBACK')
+        throw e
+      }
+    },
+    issueLinks: () => db.prepare(`SELECT i.*, p.mergedAt FROM issues i JOIN prs p ON p.repo = i.repo AND p.number = i.pr
+      WHERE p.mergedAt IS NOT NULL`).all() as unknown as IssueLink[],
     /** PRs that lived for `minAge` or longer, ended after `since`, and have no timeline yet. */
     prsWithoutTimeline: (minAge: number, since: number, now: number, limit: number) =>
       db.prepare(`SELECT repo, number FROM prs WHERE timelineAt IS NULL AND coalesce(closedAt, :now) - createdAt >= :minAge

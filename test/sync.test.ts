@@ -15,13 +15,14 @@ const pr = (number: number, updatedAt: number, closedAt: number | null = null): 
 
 /** Serves `prs` with two PRs per page, newest update first, as GitHub does. */
 function fake(prs: PullRequest[]) {
-  const state = { prs, calls: 0, failAtCall: 0, names: [] as string[], ci: 'SUCCESS', way: 'graphql' as ReturnType<GitHub['way']>, resumesAt: 0, inspections: 0 }
+  const state = { prs, calls: 0, failAtCall: 0, names: [] as string[], ci: 'SUCCESS', way: 'graphql' as ReturnType<GitHub['way']>, resumesAt: 0, inspections: 0, issueReads: 0 }
   const github: GitHub = {
     way: () => state.way,
     resumesAt: () => state.resumesAt,
     spent: () => state.calls,
     spentLastHour: () => ({ graphql: state.calls, rest: 0 }),
     canonicalName: async (n) => n,
+    issues: async (prs) => (state.issueReads += prs.length, prs).map(({ repo, number }) => ({ repo, number, issues: [{ url: 'i/1', number: 1, title: 'Bug', createdAt: T - 9 * DAY }] })),
     timelines: async (prs) => prs.map((p) => ({ ...p, times: [T - 5 * DAY] })),
     quotas: async () => { throw new Error('offline') },
     inspect: async (prs) => (state.inspections++, prs).map((p) => ({ ...p, isDraft: false, reviewDecision: null, ci: state.ci, mergeable: 'MERGEABLE', inspectedAt: Date.now() })),
@@ -195,4 +196,14 @@ test('REST: a check works, keeps the review state, and leaves the inspection to 
   assert.equal(state.inspections, 1)
   assert.equal(store.prs(0)[0].title, 'New title')
   assert.equal(store.prs(0)[0].station, 'changes')
+})
+
+test('issues: the app reads each merged PR once', async () => {
+  const { state, github } = fake([pr(1, T - DAY, T - DAY), pr(2, T - DAY)])
+  const store = openStore(':memory:')
+  store.addRepo('a/b')
+  await createSyncer(github, store).sync()
+  await createSyncer(github, store).sync()
+  assert.equal(state.issueReads, 1)
+  assert.deepEqual(store.issueLinks().map((l) => [l.repo, l.pr, l.number, l.mergedAt]), [['a/b', 1, 1, T - DAY]])
 })

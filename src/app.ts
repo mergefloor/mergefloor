@@ -6,6 +6,7 @@ import { secureHeaders } from 'hono/secure-headers'
 import { streamSSE } from 'hono/streaming'
 import { areaFinder, focus, OTHER, readAreas, withTopicAreas } from './focus.ts'
 import type { GitHub } from './github.ts'
+import { leadTimes } from './lead.ts'
 import { productionLine } from './line.ts'
 import { paceLine, summarize, tape } from './metrics.ts'
 import { isPattern, repoFilter, TRACKABLE } from './pattern.ts'
@@ -75,6 +76,7 @@ export function createApp(deps: { store: Store; github: GitHub; syncer: Syncer; 
       topicAreas: allAreas.slice(areas.length).map((a) => a.name),
       trends: trends(prs, activity, span, staleDays),
       focus: focus(prs, repos.map((r) => r.name), allAreas, areaOf, span),
+      lead: leadTimes(prs, store.issueLinks(), span),
       factory: productionLine(open, now),
       open: open.slice(0, MAX_OPEN_ROWS),
     })

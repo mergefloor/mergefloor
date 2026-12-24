@@ -35,6 +35,26 @@ export function runsOutAt(samples: QuotaSample[], way: Way, now: number): number
   return end < last[way].resetAt ? end : null
 }
 
+/**
+ * Follows all counters of one quota. GitHub can keep more than one counter for an account, and each request
+ * goes to one of them. The quota request shows only one, so the answers of real requests count too.
+ */
+export function createCounters() {
+  let counters: Quota[] = []
+  return {
+    see(quota: Quota) {
+      // The reset time tells the counters apart. It can differ by a second between two answers.
+      counters = [...counters.filter((c) => Math.abs(c.resetAt - quota.resetAt) >= MINUTE), quota]
+    },
+    /** The counter with the fewest points, because the next request can go to it. */
+    lowest(now: number): Quota | null {
+      const active = counters.filter((c) => c.resetAt > now)
+      if (active.length) counters = active
+      return counters.reduce<Quota | null>((low, c) => (low === null || c.remaining < low.remaining ? c : low), null)
+    },
+  }
+}
+
 /** The highest use of each quota in each step, in percent. Null means that the app has no sample there. */
 export function quotaGraph(samples: QuotaSample[], { start, end }: Span) {
   const length = end - start

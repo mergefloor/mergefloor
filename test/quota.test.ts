@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createGitHub } from '../src/github.ts'
-import { chooseWay, quotaGraph, runsOutAt, type QuotaSample } from '../src/quota.ts'
+import { chooseWay, createCounters, quotaGraph, runsOutAt, type QuotaSample } from '../src/quota.ts'
 import { HOUR, presetSpan } from '../src/span.ts'
 
 const now = 1000 * HOUR
@@ -17,6 +17,19 @@ test('the app uses GraphQL, then REST, then waits, and returns after a reset', (
   assert.equal(chooseWay(sample(0, 999, 999), now), null)
   assert.equal(chooseWay(sample(0, 0, 0), now + HOUR / 4), 'rest')
   assert.equal(chooseWay(sample(0, 0, 0), now + HOUR / 2), 'graphql')
+})
+
+test('two counters: the lowest one counts until it resets', () => {
+  const c = createCounters()
+  const see = (remaining: number, minutes: number) => c.see({ limit: 5000, remaining, resetAt: now + minutes * 60_000 })
+  see(3557, 25)
+  see(855, 7)
+  see(3556, 25)
+  assert.equal(c.lowest(now)!.remaining, 855)
+  c.see({ limit: 5000, remaining: 851, resetAt: now + 7 * 60_000 + 1000 })
+  assert.equal(c.lowest(now)!.remaining, 851)
+  assert.equal(c.lowest(now + 8 * 60_000)!.remaining, 3556)
+  assert.equal(c.lowest(now + 30 * 60_000)!.resetAt, now + 25 * 60_000)
 })
 
 test('the forecast warns only when a quota ends before its reset', () => {

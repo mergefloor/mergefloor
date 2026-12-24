@@ -39,6 +39,14 @@ Click an area to filter the page, or type `area:Coding` in the filter.
 GitHub gives only the last update of a PR. So the app reads the timeline of each PR that lived for a day or longer once, and records activity after that.
 Until this first read is complete, the graph can show too many stale PRs in the past.
 
+## Issue to merged PR
+
+This block shows the median, p95 and p99 of the time from the start of an issue to the merge of the PR that closes it.
+Each issue counts once, at the first merge that closes it. The block also lists the slowest issues.
+
+Only issues that GitHub links to the PR count, for example with `Closes #12` in the PR text. A plain mention such as `#12` does not count.
+The block shows how many merged PRs have a linked issue. When this number is low, the times show only a small part of the work.
+
 ## Production line
 
 An open PR waits at one station. The first match in this list wins:
@@ -78,7 +86,7 @@ GitHub gives 5,000 points per hour, and all your tools share them. The app prote
 - With REST, the app asks only for changes, and GitHub does not count an answer without changes. CI and conflict states wait for GraphQL.
 - The app waits when both quotas are low, or when GitHub asks it to wait. It starts again at the time that GitHub gives.
 
-The two meters at the top show what is left for all your tools. GitHub counts GraphQL and REST separately. The graph **GitHub quota used by all your tools** shows both over time, and warns when a quota runs out before its reset. It has data from the time that version 0.6.0 started.
+The two meters at the top show what is left for all your tools. GitHub counts GraphQL and REST separately. It can also keep more than one counter for the same account, and each request goes to one of them. The app shows the lowest one that it knows. The graph **GitHub quota used by all your tools** shows both over time, and warns when a quota runs out before its reset. It has data from the time that version 0.6.0 started.
 
 ## Run
 

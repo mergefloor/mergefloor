@@ -2,8 +2,9 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { graphql, GraphqlResponseError } from '@octokit/graphql'
 import type { Inspection } from './line.ts'
+import type { Issue } from './lead.ts'
 import type { PullRequest } from './metrics.ts'
-import { chooseWay, type Quota, type Quotas, type Way } from './quota.ts'
+import { chooseWay, createCounters, type Quotas, type Way } from './quota.ts'
 import { createRest } from './rest.ts'
 
 interface PrNode {
@@ -52,6 +53,8 @@ export interface GitHub {
   inspect(prs: { repo: string; number: number }[]): Promise<(Inspection & { repo: string; number: number })[]>
   /** Reads when each PR had activity. A PR that GitHub refuses is not in the answer. */
   timelines(prs: { repo: string; number: number }[]): Promise<{ repo: string; number: number; times: number[] }[]>
+  /** Reads the issues that each PR closes. A PR that GitHub refuses is not in the answer. */
+  issues(prs: { repo: string; number: number }[]): Promise<{ repo: string; number: number; issues: Issue[] }[]>
   /** The quotas of the account, for all tools. This request is free. */
   quotas(): Promise<Quotas>
   canonicalName(repo: string): Promise<string>
@@ -93,7 +96,12 @@ const REPOS = `query($cursor:String) {
 /** GitHub charges 1 point per 100 connections, so 100 repos or 100 PRs cost 1 point. */
 const PROBE_BATCH = 100
 const REST_CURSOR = 'rest:'
+const DEFAULT_LIMIT = 5000
 const INSPECT_BATCH = 50
+
+const ISSUE_BATCH = 100
+const ISSUES = 'closingIssuesReferences(first:10) { nodes { url number title createdAt } }'
+interface IssuesNode { closingIssuesReferences: { nodes: { url: string; number: number; title: string; createdAt: string }[] } }
 
 const TIMELINE_BATCH = 20
 const TIMELINE = `timelineItems(last:100) { nodes {
@@ -119,29 +127,34 @@ async function token(): Promise<string> {
 const time = (s: string | null) => (s === null ? null : Date.parse(s))
 
 export function createGitHub(): GitHub {
-  let quotas: Quotas | null = null
+  const counters = { graphql: createCounters(), rest: createCounters() }
   let total = 0
   let recent: { at: number; cost: number; way: Way }[] = []
 
-  const way = () => chooseWay(quotas, Date.now())
-  const update = (which: Way, quota: Partial<Quota>) => {
-    if (quotas) quotas = { ...quotas, [which]: { ...quotas[which], ...quota } }
+  const lowest = (): Quotas | null => {
+    const now = Date.now()
+    const [graphql, rest] = [counters.graphql.lowest(now), counters.rest.lowest(now)]
+    return graphql && rest && { graphql, rest }
   }
+  const way = () => chooseWay(lowest(), Date.now())
+  const update = (which: Way, remaining: number, resetAt: number) =>
+    counters[which].see({ limit: counters[which].lowest(Date.now())?.limit ?? DEFAULT_LIMIT, remaining, resetAt })
   const record = (which: Way, cost: number) => void recent.push({ at: Date.now(), cost, way: which })
 
   /** Changes a rate limit answer to one error type, and notes an empty quota. */
   function limited(e: unknown, which: Way): unknown {
-    const until = retryTime(e, Date.now(), quotas && new Date(quotas[which].resetAt).toISOString() || undefined)
+    const quotas = lowest()
+    const until = retryTime(e, Date.now(), quotas ? new Date(quotas[which].resetAt).toISOString() : undefined)
     if (until === null) return e
     const { headers, errors } = e as { headers?: Record<string, string>; errors?: { type?: string }[] }
     const empty = headers?.['x-ratelimit-remaining'] === '0' || Boolean(errors?.some((x) => x.type === 'RATE_LIMITED'))
-    if (empty) update(which, { remaining: 0, resetAt: until })
+    if (empty) update(which, 0, until)
     return new RateLimited(until, empty && quotas !== null)
   }
 
   const rest = createRest(token, ({ headers, paid, known }) => {
     if (headers['x-ratelimit-resource'] === 'core') {
-      update('rest', { remaining: Number(headers['x-ratelimit-remaining']), resetAt: Number(headers['x-ratelimit-reset']) * 1000 })
+      update('rest', Number(headers['x-ratelimit-remaining']), Number(headers['x-ratelimit-reset']) * 1000)
     }
     if (!paid) return
     record('rest', 1)
@@ -159,7 +172,7 @@ export function createGitHub(): GitHub {
   async function query<T extends { rateLimit: RateLimit }>(text: string, vars: Record<string, unknown>): Promise<T> {
     const count = (r: RateLimit | undefined) => {
       if (!r) return
-      update('graphql', { remaining: r.remaining, resetAt: Date.parse(r.resetAt) })
+      update('graphql', r.remaining, Date.parse(r.resetAt))
       total += r.cost
       record('graphql', r.cost)
     }
@@ -218,8 +231,15 @@ export function createGitHub(): GitHub {
       if (!res.ok) throw new Error(`GitHub quota request failed (${res.status})`)
       const { resources } = await res.json() as { resources: Record<string, { limit: number; remaining: number; reset: number }> }
       const read = (r: { limit: number; remaining: number; reset: number }) => ({ limit: r.limit, remaining: r.remaining, resetAt: r.reset * 1000 })
-      quotas = { graphql: read(resources.graphql), rest: read(resources.core) }
-      return quotas
+      counters.graphql.see(read(resources.graphql))
+      counters.rest.see(read(resources.core))
+      return lowest()!
+    },
+    async issues(prs) {
+      const found = await readPrs<IssuesNode>(prs, ISSUE_BATCH, ISSUES)
+      return found.map(({ repo, number, node }) => ({
+        repo, number, issues: node.closingIssuesReferences.nodes.map((i) => ({ ...i, createdAt: Date.parse(i.createdAt) })),
+      }))
     },
     async timelines(prs) {
       const found = await readPrs<TimelineNode>(prs, TIMELINE_BATCH, TIMELINE)
@@ -236,7 +256,10 @@ export function createGitHub(): GitHub {
       }))
     },
     way,
-    resumesAt: () => (quotas ? Math.min(quotas.graphql.resetAt, quotas.rest.resetAt) : Date.now()),
+    resumesAt: () => {
+      const quotas = lowest()
+      return quotas ? Math.min(quotas.graphql.resetAt, quotas.rest.resetAt) : Date.now()
+    },
     spent: () => total,
     spentLastHour() {
       recent = recent.filter((r) => r.at > Date.now() - 3_600_000)
