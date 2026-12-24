@@ -1,8 +1,8 @@
 {
-  "name": "repo-pace",
-  "version": "0.9.0",
+  "name": "mergefloor",
+  "version": "0.10.0",
   "private": true,
-  "description": "Dashboard that shows how fast your GitHub repos move, and where the work gets stuck",
+  "description": "See the pace of your software factory, and what blocks it",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -10,6 +10,7 @@
   },
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning src/server.ts",
+    "demo": "node --disable-warning=ExperimentalWarning src/demo.ts",
     "test": "node --disable-warning=ExperimentalWarning --test test/*.test.ts",
     "typecheck": "tsc --noEmit"
   },

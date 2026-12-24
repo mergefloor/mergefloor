@@ -1,6 +1,8 @@
-# repo-pace
+# MergeFloor
 
-A dashboard that shows how fast your GitHub repos move, and where the work gets stuck. You run it yourself, and your data stays on your machine.
+See the pace of your software factory, and what blocks it. MergeFloor is a dashboard that shows how fast your GitHub repos move, and where the work gets stuck. You run it yourself, and your data stays on your machine.
+
+Website: [mergefloor.com](https://mergefloor.com)
 
 - **Speed:** merged PRs per hour, opened PRs, and median time to merge. Each value has a comparison with the period before.
 - **Stuck work:** open PRs with no activity for 1 to 30 days, oldest first, with links.
@@ -100,17 +102,34 @@ GitHub gives 5,000 points per hour, and all your tools share them. The app prote
 
 The two meters at the top show what is left for all your tools. GitHub counts GraphQL and REST separately. It can also keep more than one counter for the same account, and each request goes to one of them. The app shows the lowest one that it knows. The graph **GitHub quota used by all your tools** shows both over time, and warns when a quota runs out before its reset. It has data from the time that version 0.6.0 started.
 
+## Demo
+
+```sh
+pnpm install
+pnpm demo         # http://localhost:4880, with invented data and no token
+```
+
 ## Run
 
 You need a GitHub token that can read your repos. The app only reads from GitHub.
 
 ### With Docker
 
+Coming from version 0.9 (named repo-pace)? Copy your data first, before you start the new container. The new image does not read the old volume:
+
 ```sh
-docker build -t repo-pace .
-docker run -d --name repo-pace --restart unless-stopped \
+docker rm -f repo-pace
+docker run --rm -v repo-pace:/from -v mergefloor:/to alpine sh -c \
+  'cp /from/repo-pace.db* /to/ && for f in /to/repo-pace.db*; do mv "$f" "/to/mergefloor.db${f#/to/repo-pace.db}"; done && chown -R 1000:1000 /to'
+```
+
+Then build and start the new container:
+
+```sh
+docker build -t mergefloor .
+docker run -d --name mergefloor --restart unless-stopped \
   -e GITHUB_TOKEN="$(gh auth token)" \
-  -p 127.0.0.1:4870:4870 -v repo-pace:/data repo-pace
+  -p 127.0.0.1:4870:4870 -v mergefloor:/data mergefloor
 ```
 
 Then open http://localhost:4870 and click **Choose repos**.
@@ -133,7 +152,7 @@ scripts/install-launchd.sh
 ```
 
 The script starts the server at login and restarts it after a crash. To update, run `git pull`, then run the script again.
-The log is `~/Library/Logs/repo-pace.log`.
+The log is `~/Library/Logs/mergefloor.log`.
 
 ## Security
 
@@ -152,7 +171,7 @@ Do not open the port to a network. For access from other devices, use a proxy wi
 | `HOST` | `127.0.0.1` | Listen address. See Security |
 | `LIVE_SECONDS` | `30` | Shortest time between checks while the live view is on and visible |
 | `HOURLY_BUDGET` | `600` | Most GitHub points per hour for live checks |
-| `DB_PATH` | `~/.local/share/repo-pace/repo-pace.db` | Database file |
+| `DB_PATH` | `~/.local/share/mergefloor/mergefloor.db` | Database file. If only the old `~/.local/share/repo-pace/repo-pace.db` exists, the app keeps using it until you move it. Move `repo-pace.db` with its `-wal` and `-shm` files, while the app is stopped |
 | `ALLOWED_HOSTS` | none | More host names, comma-separated, for a proxy such as `tailscale serve` |
 | `GITHUB_TOKEN` | from `gh auth token` | GitHub token |
 

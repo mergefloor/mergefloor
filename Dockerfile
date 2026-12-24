@@ -7,7 +7,7 @@ COPY src ./src
 COPY public ./public
 RUN mkdir /data && chown node /data
 USER node
-ENV HOST=0.0.0.0 DB_PATH=/data/repo-pace.db
+ENV HOST=0.0.0.0 DB_PATH=/data/mergefloor.db
 VOLUME /data
 EXPOSE 4870
 CMD ["node", "--disable-warning=ExperimentalWarning", "src/server.ts"]
