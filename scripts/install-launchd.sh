@@ -26,7 +26,7 @@ if [ -f "$HOME/Library/LaunchAgents/$old.plist" ]; then
 fi
 if [ -d "$share/repo-pace" ] && [ ! -e "$share/mergefloor" ]; then
   mv "$share/repo-pace" "$share/mergefloor"
-  for f in "$share"/mergefloor/repo-pace.db*; do mv "$f" "${f/repo-pace.db/mergefloor.db}"; done
+  for f in "$share"/mergefloor/repo-pace.db*; do [ -e "$f" ] && mv "$f" "${f/repo-pace.db/mergefloor.db}"; done || true
 fi
 
 launchctl bootout "$domain/$label" 2>/dev/null || true
