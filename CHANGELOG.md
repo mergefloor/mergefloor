@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.10.4
+
+- CI scans the full Git history for secrets. Dependabot updates the dependencies once a week. The repository has `SECURITY.md`, `CONTRIBUTING.md` and this changelog.
+
+## 0.10.3
+
+- The dashboard calculation moved out of the server code. The page does not change.
+
 ## 0.10.2
 
 - The Docker image carries `LICENSE.md`, and the README summarizes the license.
