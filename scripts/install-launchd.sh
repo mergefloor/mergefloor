@@ -1,16 +1,29 @@
 #!/bin/bash
-# Installs or updates repo-pace as a launchd agent on macOS. It starts at login and restarts after a crash.
+# Installs or updates mergefloor as a launchd agent on macOS. It starts at login and restarts after a crash.
 set -euo pipefail
-label=io.github.tupe12334.repo-pace
+label=com.mergefloor.dashboard
 root=$(cd "$(dirname "$0")/.." && pwd)
 port=${PORT:-4870}
 plist=$HOME/Library/LaunchAgents/$label.plist
-log=$HOME/Library/Logs/repo-pace.log
+log=$HOME/Library/Logs/mergefloor.log
 domain=gui/$(id -u)
 
 export PATH=/opt/homebrew/bin:/usr/local/bin:$PATH
 node=$(command -v node)
 gh auth token >/dev/null || { echo "Run 'gh auth login' first." >&2; exit 1; }
+
+# The app was named repo-pace before version 0.10.0. Stop the old agent and take its data.
+old=io.github.tupe12334.repo-pace
+share=$HOME/.local/share
+if [ -f "$HOME/Library/LaunchAgents/$old.plist" ]; then
+  launchctl bootout "$domain/$old" 2>/dev/null || true
+  for _ in $(seq 20); do launchctl print "$domain/$old" >/dev/null 2>&1 || break; sleep 0.5; done
+  rm "$HOME/Library/LaunchAgents/$old.plist"
+fi
+if [ -d "$share/repo-pace" ] && [ ! -e "$share/mergefloor" ]; then
+  mv "$share/repo-pace" "$share/mergefloor"
+  for f in "$share"/mergefloor/repo-pace.db*; do mv "$f" "${f/repo-pace.db/mergefloor.db}"; done
+fi
 
 cd "$root"
 pnpm install --frozen-lockfile --prod

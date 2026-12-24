@@ -16,10 +16,10 @@ const pace = {
 }
 const extraHosts = (process.env.ALLOWED_HOSTS ?? '').split(',').filter(Boolean)
 
-const store = openStore(process.env.DB_PATH ?? join(homedir(), '.local/share/repo-pace/repo-pace.db'))
+const store = openStore(process.env.DB_PATH ?? join(homedir(), '.local/share/mergefloor/mergefloor.db'))
 const github = createGitHub()
 const syncer = createSyncer(github, store, pace)
 const app = createApp({ store, github, syncer, hosts: ['localhost', '127.0.0.1', ...extraHosts], root: join(import.meta.dirname, '..') })
 
-serve({ fetch: app.fetch, port, hostname }, () => console.log(`repo-pace: http://localhost:${port}`))
+serve({ fetch: app.fetch, port, hostname }, () => console.log(`MergeFloor: http://localhost:${port}`))
 void syncer.start()
