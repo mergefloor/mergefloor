@@ -8,31 +8,36 @@ const root = join(import.meta.dirname, '../..')
 const WEBHOOK_SECRET = 'webhook-secret'
 export const ORIGIN = 'https://app.test'
 
-interface FakeRepo { prs: number; issueRepo?: string; /** Adds a PR that merged just now. */ isFresh?: boolean }
+interface FakeRepo { prs: number; /** GitHub answers each read of this repo with an error. */ isBroken?: boolean; issueRepo?: string; /** Adds a PR that merged just now. */ isFresh?: boolean }
 /** What the fake GitHub knows: installations with repos, and people with the repos that they can see. */
 export const world = {
   installations: { 1: { account: 'acme', repos: { 'acme/web': { prs: 3 }, 'acme/secret-plan': { prs: 2, issueRepo: 'acme/secret-plan' } } },
-    2: { account: 'globex', repos: { 'globex/rocket': { prs: 4 } } }, 3: { account: 'stranger', repos: { 'stranger/x': { prs: 1 } } } } as Record<number, { account: string; repos: Record<string, FakeRepo> }>,
+    2: { account: 'globex', repos: { 'globex/rocket': { prs: 4 } } }, 3: { account: 'stranger', repos: { 'stranger/x': { prs: 1 } } },
+    4: { account: 'hooli', repos: { 'hooli/good': { prs: 1 }, 'hooli/broken': { prs: 1, isBroken: true } } }, 5: { account: 'gone', repos: {} } } as Record<number, { account: string; repos: Record<string, FakeRepo> }>,
   people: {
     ada: { id: 11, sees: { 1: ['acme/web', 'acme/secret-plan'] } }, bob: { id: 12, sees: { 1: ['acme/web'] } },
-    gil: { id: 13, sees: { 2: ['globex/rocket'] } }, sam: { id: 14, sees: { 3: ['stranger/x'] } },
+    gil: { id: 13, sees: { 2: ['globex/rocket'] } }, sam: { id: 14, sees: { 3: ['stranger/x'] } }, hal: { id: 15, sees: { 4: ['hooli/good', 'hooli/broken'] } },
   } as Record<string, { id: number; sees: Record<number, string[]> }>,
   requests: [] as string[],
+  endedTokens: [] as string[],
 }
 
 const json = (body: unknown, status = 200) => new MfResponse(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 const iso = (hoursAgo: number) => new Date(Date.now() - hoursAgo * 3_600_000).toISOString()
+/** Small pages, so the tests cover the cursors. */
 const PAGE = 2
+const LARGE_PAGE = 100
 
 function pullRequests(repo: string, fake: FakeRepo, cursor: string | null, openOnly: boolean) {
   const all = Array.from({ length: fake.prs }, (_, i) => ({
     number: i + 1, title: `Work on ${repo}`, url: `https://github.com/${repo}/pull/${i + 1}`, isDraft: false, reviewDecision: null, author: { login: 'dev' },
-    createdAt: iso(i + 30), updatedAt: iso(i + 1), mergedAt: i === 0 ? null : iso(i + 1), closedAt: i === 0 ? null : iso(i + 1),
+    createdAt: iso(i * 0.5 + 30), updatedAt: iso(i * 0.5 + 1), mergedAt: i === 0 ? null : iso(i * 0.5 + 1), closedAt: i === 0 ? null : iso(i * 0.5 + 1),
   }))
   if (fake.isFresh) all.unshift({ ...all[0], number: 100, updatedAt: iso(0), mergedAt: iso(0), closedAt: iso(0) })
   const wanted = all.filter((p) => !openOnly || p.closedAt === null)
   const from = Number(cursor ?? 0)
-  return { nodes: wanted.slice(from, from + PAGE), pageInfo: { hasNextPage: from + PAGE < wanted.length, endCursor: String(from + PAGE) } }
+  const size = fake.prs > 100 ? LARGE_PAGE : PAGE
+  return { nodes: wanted.slice(from, from + size), pageInfo: { hasNextPage: from + size < wanted.length, endCursor: String(from + size) } }
 }
 
 function graphql(installation: number, body: { query: string; variables?: Record<string, unknown> }) {
@@ -41,6 +46,7 @@ function graphql(installation: number, body: { query: string; variables?: Record
   const v = body.variables ?? {}
   if (v.owner) {
     const name = `${v.owner}/${v.name}`
+    if (repos[name].isBroken) return null
     return { rateLimit, repository: { pullRequests: pullRequests(name, repos[name], v.cursor as string | null, v.states !== null && v.states !== undefined) } }
   }
   const data: Record<string, unknown> = { rateLimit }
@@ -70,13 +76,22 @@ async function outbound(request: MfRequest): Promise<MfResponse> {
     return json({ resources: { graphql: quota, core: quota } })
   }
   const token = /^\/app\/installations\/(\d+)\/access_tokens$/.exec(url.pathname)
+  if (token?.[1] === '5') return json({ message: 'Not Found' }, 404)
   if (token) return bearer.split('.').length === 3 ? json({ token: `inst-${token[1]}`, expires_at: iso(-1) }, 201) : json({}, 401)
   if (bearer.startsWith('inst-')) {
     const id = Number(bearer.slice(5))
     if (url.pathname === '/installation/repositories') {
       return json({ repositories: Object.keys(world.installations[id].repos).map((full_name) => ({ full_name, topics: ['focus-product'], archived: false })) })
     }
-    if (url.pathname === '/graphql') return json({ data: graphql(id, await request.json() as { query: string }) })
+    if (url.pathname === '/graphql') {
+      world.requests.push(`graphql ${id}`)
+      const data = graphql(id, await request.json() as { query: string })
+      return json(data ? { data } : { errors: [{ message: 'Something went wrong' }] })
+    }
+  }
+  if (url.pathname === '/applications/client/token') {
+    world.endedTokens.push((await request.json() as { access_token: string }).access_token)
+    return new MfResponse(null, { status: 204 })
   }
   const person = world.people[bearer.replace(/^user-/, '')]
   if (!person) return json({ message: 'Bad credentials' }, 401)
@@ -94,11 +109,11 @@ export async function startService() {
   const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } })
   const service = new Miniflare(convertV4MiniflareOptions({
     modules: true, scriptPath: join(root, 'cloud/out/worker.js'), compatibilityDate: '2026-12-01',
-    durableObjects: { TENANTS: { className: 'Tenant', useSQLite: true } },
+    durableObjects: { ACCOUNTS: { className: 'Account', useSQLite: true } },
     assets: { directory: join(root, 'cloud/dist'), binding: 'ASSETS', routerConfig: { has_user_worker: true }, assetConfig: { html_handling: 'none' } },
     bindings: {
       APP_ID: '1', APP_SLUG: 'test', APP_CLIENT_ID: 'client', APP_CLIENT_SECRET: 'secret', APP_PRIVATE_KEY: privateKey, APP_WEBHOOK_SECRET: WEBHOOK_SECRET,
-      SESSION_SECRET: Buffer.alloc(32, 7).toString('base64url'), ALLOWED_ACCOUNTS: 'acme, Globex',
+      SESSION_SECRET: Buffer.alloc(32, 7).toString('base64url'), ALLOWED_ACCOUNTS: 'acme, Globex, hooli, gone',
     },
     outboundService: outbound,
   }))
@@ -140,9 +155,9 @@ export const webhook = (service: Miniflare, event: string, payload: object, sign
   return service.dispatchFetch(`${ORIGIN}/webhooks/github`, { method: 'POST', body, headers: { 'x-github-event': event, 'x-hub-signature-256': signature ?? sign(body) } })
 }
 
-export async function until<T>(read: () => Promise<T>, isDone: (value: T) => boolean): Promise<T> {
+export async function until<T>(read: () => Promise<T>, isDone: (value: T) => boolean, tries = 200): Promise<T> {
   let value = await read()
-  for (let i = 0; i < 100 && !isDone(value); i++) {
+  for (let i = 0; i < tries && !isDone(value); i++) {
     await new Promise((r) => setTimeout(r, 200))
     value = await read()
   }

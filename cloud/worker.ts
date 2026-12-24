@@ -5,11 +5,11 @@ import { csrf } from 'hono/csrf'
 import { HTTPException } from 'hono/http-exception'
 import { secureHeaders } from 'hono/secure-headers'
 import { isAllowed, type Env } from './env.ts'
-import { github, GitHubError, installationsOf, userToken, type Installation } from './github-app.ts'
+import { endToken, github, GitHubError, installationsOf, userToken, type Installation } from './github-app.ts'
 import { LOGIN_COOKIE, LOGIN_SECONDS, open, seal, SESSION_COOKIE, SESSION_SECONDS, type Session } from './session.ts'
 import { handleWebhook } from './webhook.ts'
 
-export { Tenant } from './tenant.ts'
+export { Account } from './account.ts'
 
 type App = { Bindings: Env; Variables: { session: Session } }
 type Ctx = Context<App>
@@ -50,7 +50,7 @@ async function saveSession(c: Ctx, session: Session) {
 /** The accounts of this person that can use the service. */
 async function readInstallations(c: Ctx, token: string): Promise<Installation[]> {
   const found = (await installationsOf(token)).filter((i) => isAllowed(c.env, i.account))
-  await Promise.all(found.map((i) => c.env.TENANTS.get(c.env.TENANTS.idFromName(String(i.id))).begin(i.id)))
+  await Promise.all(found.map((i) => c.env.ACCOUNTS.get(c.env.ACCOUNTS.idFromName(String(i.id))).begin(i.id)))
   return found
 }
 
@@ -75,7 +75,9 @@ app.get('/auth/callback', async (c) => {
   return c.redirect('/')
 })
 
-app.post('/logout', (c) => {
+app.post('/logout', async (c) => {
+  const session = await open<Session>(c.env, 'session', getCookie(c, SESSION_COOKIE))
+  if (session) await endToken(c.env, session.token)
   for (const name of [SESSION_COOKIE, ACCOUNT_COOKIE]) deleteCookie(c, name, COOKIE)
   return c.redirect('/', 303)
 })
@@ -113,7 +115,7 @@ function current(c: Ctx): Installation {
   if (!found || !isAllowed(c.env, found.account)) throw new HTTPException(403, { message: 'No account' })
   return found
 }
-const tenant = (c: Ctx) => c.env.TENANTS.get(c.env.TENANTS.idFromName(String(current(c).id)))
+const account = (c: Ctx) => c.env.ACCOUNTS.get(c.env.ACCOUNTS.idFromName(String(current(c).id)))
 const person = (c: Ctx) => ({ userId: c.get('session').userId, token: c.get('session').token })
 const send = (answer: { status: number; body: string }) =>
   new Response(answer.body, { status: answer.status, headers: { 'content-type': 'application/json' } })
@@ -122,13 +124,17 @@ app.get('/api/me', (c) => {
   const { login, installations } = c.get('session')
   return c.json({ login, installations, current: current(c).id, installUrl: `https://github.com/apps/${c.env.APP_SLUG}/installations/new` })
 })
-app.get('/api/dashboard', async (c) => send(await tenant(c).dashboard(person(c), { ...c.req.query() })))
-app.put('/api/areas', async (c) => send(await tenant(c).setAreas(person(c), await c.req.json().catch(() => null))))
-app.post('/api/sync', async (c) => send(await tenant(c).refresh(person(c))))
+app.get('/api/dashboard', async (c) => send(await account(c).dashboard(person(c), { ...c.req.query() })))
+app.put('/api/areas', async (c) => send(await account(c).setAreas(person(c), await c.req.json().catch(() => null))))
+app.post('/api/sync', async (c) => send(await account(c).refresh(person(c))))
 
 app.onError((e, c) => {
   if (e instanceof HTTPException) return c.json({ error: e.message }, e.status)
   console.error(e instanceof Error ? e.stack : e)
+  // Cloudflare stops all Durable Objects of the account when the free rows of the day are used up.
+  if (e instanceof Error && /free tier/i.test(e.message)) return c.json({ error: 'MergeFloor used its free limit for today. It works again at 00:00 UTC.' }, 503)
+  // GitHub must see that a webhook failed, so its delivery list is correct.
+  if (c.req.path.startsWith('/webhooks/')) return c.json({ error: 'Failed' }, 500)
   // The start page must not redirect to itself.
   if (c.req.path === '/') return c.text('MergeFloor has a problem. Try again in a minute.', 500)
   if (!c.req.path.startsWith('/api/')) return c.redirect('/?problem=github')

@@ -1,8 +1,8 @@
-import type { Tenant } from './tenant.ts'
+import type { Account } from './account.ts'
 
 export interface Env {
   ASSETS: Fetcher
-  TENANTS: DurableObjectNamespace<Tenant>
+  ACCOUNTS: DurableObjectNamespace<Account>
   APP_ID: string
   APP_SLUG: string
   APP_CLIENT_ID: string

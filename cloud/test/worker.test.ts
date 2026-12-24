@@ -83,8 +83,8 @@ test('one customer never gets the data of another, also with the id of the other
 })
 
 test('the object itself refuses a person without access', async () => {
-  const tenants = await service.getDurableObjectNamespace('TENANTS')
-  const acme = tenants.get(tenants.idFromName('1')) as unknown as { dashboard(p: object, q: object): Promise<{ status: number; body: string }> }
+  const accounts = await service.getDurableObjectNamespace('ACCOUNTS')
+  const acme = accounts.get(accounts.idFromName('1')) as unknown as { dashboard(p: object, q: object): Promise<{ status: number; body: string }> }
   const answer = await acme.dashboard({ userId: 13, token: 'user-gil' }, {})
   assert.equal(answer.status, 403)
   assert.doesNotMatch(answer.body, /web/)
@@ -97,6 +97,61 @@ test('an account that is not allowed gets no data and makes no reads', async () 
   await webhook(service, 'installation', { action: 'created', installation: { id: 3, account: { login: 'stranger' } } })
   await new Promise((r) => setTimeout(r, 500))
   assert.ok(!world.requests.includes('POST /app/installations/3/access_tokens'))
+})
+
+test('a large account needs few rows, for the first read and for each webhook', async () => {
+  world.installations[2].repos['globex/rocket'].prs = 900
+  await webhook(service, 'installation_repositories', { action: 'added', installation: { id: 2, account: { login: 'globex' } } })
+  world.installations[2].repos['globex/large'] = { prs: 900 }
+  world.people.gil.sees[2].push('globex/large')
+  const gil = await signedIn('gil')
+  await gil.go('/api/sync', { method: 'POST' })
+  await until(() => gil.dashboard(), (d) => loaded(2)(d) && JSON.parse(d.text).total.current.merged > 700, 300)
+  const accounts = await service.getDurableObjectNamespace('ACCOUNTS')
+  const globex = accounts.get(accounts.idFromName('2')) as unknown as { rowsToday(): Promise<{ read: number; written: number }> }
+  const first = await globex.rowsToday()
+  assert.ok(first.written < 700, `the first read wrote ${first.written} rows`)
+  const change = { installation: { id: 2 }, repository: { full_name: 'globex/large', owner: { login: 'globex' } } }
+  for (let i = 0; i < 50; i++) await webhook(service, 'check_suite', change)
+  const later = await globex.rowsToday()
+  assert.ok(later.written - first.written < 15, `50 webhooks wrote ${later.written - first.written} rows`)
+  assert.ok(later.read - first.read < 50, `50 webhooks read ${later.read - first.read} rows`)
+})
+
+test('a repo that GitHub cannot read does not stop the others, and does not repeat for ever', async () => {
+  const hal = await signedIn('hal')
+  await webhook(service, 'pull_request', { installation: { id: 4 }, repository: { full_name: 'hooli/broken', owner: { login: 'hooli' } } })
+  const { text } = await until(() => hal.dashboard(), (d) => JSON.parse(d.text).repos?.some((r: { error: string | null }) => r.error))
+  assert.deepEqual(JSON.parse(text).repos.map((r: { name: string; error: string | null }) => [r.name, r.error !== null]), [['hooli/broken', true], ['hooli/good', false]])
+  await new Promise((r) => setTimeout(r, 1500))
+  const before = world.requests.length
+  await new Promise((r) => setTimeout(r, 3000))
+  assert.deepEqual(world.requests.slice(before), [])
+})
+
+test('Sync now works once a minute, so nobody can use up the limits of the account', async () => {
+  const hal = await signedIn('hal')
+  const accounts = await service.getDurableObjectNamespace('ACCOUNTS')
+  const hooli = accounts.get(accounts.idFromName('4')) as unknown as { rowsToday(): Promise<{ written: number }> }
+  await hal.go('/api/sync', { method: 'POST' })
+  const before = (await hooli.rowsToday()).written
+  for (let i = 0; i < 20; i++) assert.equal((await hal.go('/api/sync', { method: 'POST' })).status, 202)
+  assert.ok((await hooli.rowsToday()).written - before < 5)
+})
+
+test('a late webhook for a removed installation leaves no data and no reads', async () => {
+  await webhook(service, 'installation_repositories', { action: 'added', installation: { id: 5, account: { login: 'gone' } } })
+  const asked = () => world.requests.filter((r) => r.includes('/installations/5/')).length
+  await until(async () => asked(), (n) => n > 0)
+  await new Promise((r) => setTimeout(r, 1500))
+  assert.equal(asked(), 1)
+})
+
+test('the sign-out ends the token at GitHub', async () => {
+  const bob = await signedIn('bob')
+  await bob.go('/logout', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' } })
+  assert.ok(world.endedTokens.includes('user-bob'))
+  assert.equal((await bob.dashboard()).status, 401)
 })
 
 test('other sites cannot send forms', async () => {

@@ -2,12 +2,11 @@
  * Reads the data of one installation in small steps. One run of a Durable Object can make 50 requests on the
  * free plan, so each step makes fewer than that, and the next step goes on where it stopped.
  */
-import type { Db } from '../src/db.ts'
 import { type GitHub, RateLimited } from '../src/github.ts'
 import type { Quotas } from '../src/quota.ts'
 import { DAY, HISTORY, HOUR, MINUTE } from '../src/span.ts'
-import type { Store } from '../src/store.ts'
 import { syncRepo } from '../src/sync.ts'
+import type { BlockStore } from './block-store.ts'
 
 const REQUESTS_PER_STEP = 36
 /** A check for lost webhooks. */
@@ -17,37 +16,33 @@ const FULL_INSPECT_MS = 30 * MINUTE
 const REPO_LIST_MS = 6 * HOUR
 const QUOTA_SAMPLE_MS = 5 * MINUTE
 const NEXT_STEP_MS = 1000
-/** All customers share 100,000 written rows for each day. One customer can use this many of them. */
-export const DAILY_ROWS = 40_000
+/** All customers share 100,000 written rows and 5 million read rows for each day. One customer can use this many. */
+export const DAILY_WRITES = 15_000
+export const DAILY_READS = 500_000
 
 interface Page { phase: 'open' | 'all'; cursor: string | null; newest: number | null }
 
 export interface StepperDeps {
-  db: Db & { rowsWritten(): number }
-  store: Store
+  store: BlockStore
   github: GitHub
   listRepos: () => Promise<{ name: string; topics: string[] }[]>
 }
 
-/** Small values that must survive between two steps. */
-export function createState(db: Db) {
-  db.exec('CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT')
-  const read = db.prepare('SELECT value FROM state WHERE key = ?')
-  const write = db.prepare('INSERT OR REPLACE INTO state VALUES (?, ?)')
-  const remove = db.prepare('DELETE FROM state WHERE key = ?')
-  return {
-    get: <T>(key: string): T | null => {
-      const row = read.get(key)
-      return row ? JSON.parse(String(row.value)) as T : null
-    },
-    set: (key: string, value: unknown) => write.run(key, JSON.stringify(value)),
-    remove: (key: string) => remove.run(key),
-    keys: (prefix: string) => db.prepare('SELECT key FROM state WHERE key >= ? AND key < ?').all(prefix, `${prefix}￿`).map((r) => String(r.key).slice(prefix.length)),
-  }
+/** Adds the rows of this run to the count of the day. Returns true when the account used its part of the day. */
+export function countRows(store: BlockStore, now: number): boolean {
+  const day = Math.floor(now / DAY)
+  const old = store.doc.get<{ day: number; read: number; written: number }>('rows')
+  const { read, written } = store.usage
+  // The write of this count is not in it yet, so add one row.
+  const rows = { day, read: (old?.day === day ? old.read : 0) + read, written: (old?.day === day ? old.written : 0) + written + 1 }
+  store.usage.read = 0
+  store.usage.written = 0
+  store.doc.set('rows', rows)
+  return rows.written >= DAILY_WRITES || rows.read >= DAILY_READS
 }
-export type State = ReturnType<typeof createState>
 
-export function createStepper({ db, store, github, listRepos }: StepperDeps, state: State) {
+export function createStepper({ store, github, listRepos }: StepperDeps) {
+  const state = store.doc
   let left = 0
   /** Takes requests from the budget of this step. */
   const take = (count = 1) => {
@@ -56,14 +51,6 @@ export function createStepper({ db, store, github, listRepos }: StepperDeps, sta
     return true
   }
   const age = (key: string, now: number) => now - (state.get<number>(key) ?? 0)
-
-  function countRows(before: number, now: number): number {
-    const day = Math.floor(now / DAY)
-    const old = state.get<{ day: number; rows: number }>('rows')
-    const rows = (old?.day === day ? old.rows : 0) + db.rowsWritten() - before
-    state.set('rows', { day, rows })
-    return rows
-  }
 
   /** Reads the pages of a repo without a watermark. Returns false when the budget ends first. */
   async function firstSync(name: string): Promise<boolean> {
@@ -91,9 +78,7 @@ export function createStepper({ db, store, github, listRepos }: StepperDeps, sta
   /** Returns true when more work waits for the next step. */
   async function work(now: number): Promise<boolean> {
     if (age('reposAt', now) > REPO_LIST_MS && take(16)) {
-      const repos = await listRepos()
-      store.setAutoRepos(repos.map((r) => r.name))
-      store.saveTopics(repos)
+      store.setRepos(await listRepos())
       state.set('reposAt', now)
     }
     if (age('checkedAt', now) >= CHECK_MS) {
@@ -102,16 +87,22 @@ export function createStepper({ db, store, github, listRepos }: StepperDeps, sta
         const updates = await github.lastUpdates(known.map((r) => r.name))
         for (const r of known) if ((updates.get(r.name) ?? 0) > r.watermark!) state.set(`dirty:${r.name}`, 1)
       }
+      // Try the repos again that failed before their first sync was complete.
+      for (const r of store.repos()) if (r.watermark === null && r.error) store.clearError(r.name)
       state.set('checkedAt', now)
     }
     const repos = new Map(store.repos().map((r) => [r.name, r]))
     for (const name of state.keys('dirty:')) {
       const repo = repos.get(name)
-      if (repo && repo.watermark === null) continue
-      if (repo && !take(3)) return true
+      // The first sync reads everything, so the mark has no use there. Without this, a repo that fails repeats the step for ever.
+      if (!repo || repo.watermark === null) {
+        state.remove(`dirty:${name}`)
+        continue
+      }
+      if (!take(3)) return true
       // Remove the mark first. A webhook during the read then sets it again.
       state.remove(`dirty:${name}`)
-      if (repo) await guarded(name, () => syncRepo(github, store, repo))
+      await guarded(name, () => syncRepo(github, store, repo))
     }
     for (const repo of repos.values()) {
       if (repo.watermark !== null || repo.error) continue
@@ -154,7 +145,6 @@ export function createStepper({ db, store, github, listRepos }: StepperDeps, sta
     /** Runs one step. Returns the time for the next one. */
     async step(): Promise<number> {
       const now = Date.now()
-      const before = db.rowsWritten()
       left = REQUESTS_PER_STEP
       let wait = NEXT_STEP_MS
       try {
@@ -174,10 +164,11 @@ export function createStepper({ db, store, github, listRepos }: StepperDeps, sta
         wait = e instanceof RateLimited ? e.until - now : Math.min(HOUR, MINUTE * 2 ** Math.min(failures, 6))
       }
       state.set('steppedAt', now)
-      const rows = countRows(before, now)
+      store.flush()
       // Stop until midnight UTC, so one customer cannot use up the day of the others.
-      if (rows >= DAILY_ROWS) wait = Math.max(wait, (Math.floor(now / DAY) + 1) * DAY - now + MINUTE)
+      if (countRows(store, now)) wait = Math.max(wait, (Math.floor(now / DAY) + 1) * DAY - now + MINUTE)
       state.set('nextAt', now + Math.max(NEXT_STEP_MS, wait))
+      store.flush()
       return now + Math.max(NEXT_STEP_MS, wait)
     },
   }

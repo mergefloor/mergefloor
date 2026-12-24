@@ -61,6 +61,16 @@ export async function reposOf(userToken: string, installation: number): Promise<
   return found.map((r) => r.full_name)
 }
 
+/** Ends the token of a person at GitHub. A failure does not stop the sign-out, because the token ends by itself after 8 hours. */
+export async function endToken(env: Env, token: string): Promise<void> {
+  await fetch(`${API}/applications/${env.APP_CLIENT_ID}/token`, {
+    method: 'DELETE',
+    headers: { authorization: `Basic ${btoa(`${env.APP_CLIENT_ID}:${env.APP_CLIENT_SECRET}`)}`, accept: 'application/vnd.github+json', 'user-agent': 'mergefloor' },
+    body: JSON.stringify({ access_token: token }),
+    signal: AbortSignal.timeout(5000),
+  }).catch(() => undefined)
+}
+
 /** Exchanges the code from the sign-in for a token of the person. */
 export async function userToken(env: Env, code: string, redirect: string, verifier: string): Promise<string> {
   const res = await fetch('https://github.com/login/oauth/access_token', {

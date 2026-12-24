@@ -25,19 +25,19 @@ export async function handleWebhook(env: Env, request: Request): Promise<Respons
   const payload = JSON.parse(new TextDecoder().decode(body)) as Payload
   const id = payload.installation?.id
   if (!id) return new Response(null, { status: 204 })
-  const tenant = env.TENANTS.get(env.TENANTS.idFromName(String(id)))
+  const account = env.ACCOUNTS.get(env.ACCOUNTS.idFromName(String(id)))
   // A removal always works, also for an account that is not allowed any more.
   if (event === 'installation' && payload.action === 'deleted') {
-    await tenant.wipe()
+    await account.wipe()
     return new Response(null, { status: 204 })
   }
-  const account = payload.installation?.account?.login ?? payload.repository?.owner.login
-  if (!account || !isAllowed(env, account)) return new Response(null, { status: 204 })
+  const login = payload.installation?.account?.login ?? payload.repository?.owner.login
+  if (!login || !isAllowed(env, login)) return new Response(null, { status: 204 })
   if (event === 'installation' || event === 'installation_repositories') {
-    await tenant.begin(id)
-    await tenant.changed({ repos: true })
+    await account.begin(id)
+    await account.changed({ repos: true, access: true })
   } else if (INSPECT_EVENTS.has(event)) {
-    await tenant.changed({ inspect: true, ...(CHANGE_EVENTS.has(event) && { repo: payload.repository?.full_name }) })
+    await account.changed({ inspect: true, ...(CHANGE_EVENTS.has(event) && { repo: payload.repository?.full_name }) })
   }
   return new Response(null, { status: 204 })
 }

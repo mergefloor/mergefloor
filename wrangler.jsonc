@@ -8,8 +8,12 @@
   // The domain app.mergefloor.com is in the infrastructure repository, in cloudflare.tf.
   "build": { "command": "node cloud/build.ts" },
   "assets": { "directory": "./cloud/dist", "binding": "ASSETS", "html_handling": "none", "not_found_handling": "none" },
-  "durable_objects": { "bindings": [{ "name": "TENANTS", "class_name": "Tenant" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Tenant"] }],
+  "durable_objects": { "bindings": [{ "name": "ACCOUNTS", "class_name": "Account" }] },
+  // Tenant wrote one row for each PR, which was too much for the free plan. Its data is deleted.
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Tenant"] },
+    { "tag": "v2", "deleted_classes": ["Tenant"], "new_sqlite_classes": ["Account"] }
+  ],
   // The secrets are APP_CLIENT_SECRET, APP_PRIVATE_KEY, APP_WEBHOOK_SECRET, SESSION_SECRET and ALLOWED_ACCOUNTS.
   "vars": { "APP_ID": "6370943", "APP_SLUG": "mergefloor", "APP_CLIENT_ID": "Iv23liTklsP7OLmOcUDH" },
   "observability": { "enabled": true }

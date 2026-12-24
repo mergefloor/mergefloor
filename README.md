@@ -161,6 +161,7 @@ The folder `cloud/` runs the same dashboard on Cloudflare Workers, at app.mergef
 - Each installation of the GitHub App has its own Durable Object, with its own SQLite database.
 - A person sees only the repos that GitHub shows to that person. The app asks GitHub again every 10 minutes.
 - Webhooks tell the app what changed. It then reads the change from GitHub, in steps of 36 requests at most.
+- The free plan counts each row in the database. So the data stays in memory, and one row holds up to 256 PRs. An account can use 15,000 written rows for each day.
 - The sign-in is one encrypted cookie. The server does not store who signed in, or their token.
 - When someone removes the app from an account, all data of that account is deleted.
 
