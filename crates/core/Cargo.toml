@@ -1,0 +1,16 @@
+[package]
+name = "mergefloor-core"
+description = "The calculations of MergeFloor. It has no network, file or database code, so a server and a Cloudflare Worker can both use it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
