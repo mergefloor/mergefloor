@@ -19,3 +19,8 @@ updates:
     ignore:
       - dependency-name: node
         update-types: ['version-update:semver-major']
+  - package-ecosystem: cargo
+    directory: /
+    schedule: { interval: weekly }
+    groups:
+      all: { patterns: ['*'], update-types: [minor, patch] }
