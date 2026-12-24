@@ -3,7 +3,6 @@ on:
   pull_request:
   push:
     branches: [main]
-    paths-ignore: ['**.md']
 permissions:
   contents: read
 concurrency:
@@ -29,3 +28,11 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: docker build .
+  secrets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.24.3 git /repo --redact --no-banner
