@@ -8,8 +8,8 @@
   // The domain app.mergefloor.com is in the infrastructure repository, in cloudflare.tf.
   "assets": { "directory": "../../public", "binding": "ASSETS", "html_handling": "none", "not_found_handling": "none" },
   "durable_objects": { "bindings": [{ "name": "ACCOUNTS", "class_name": "AccountData" }] },
-  // The class Account had another format. It stays with its old data until this version is live, because Cloudflare
-  // cannot delete a class in the same deployment that moves its binding. A later migration v4 deletes it.
+  // The class Account had another format. Cloudflare refuses a deployment without a class that still has objects, so
+  // src/retired.rs keeps its name until a later migration v4 deletes it, after this version is live and healthy.
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["Tenant"] },
     { "tag": "v2", "deleted_classes": ["Tenant"], "new_sqlite_classes": ["Account"] },

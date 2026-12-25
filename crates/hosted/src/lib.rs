@@ -5,6 +5,7 @@ mod account;
 mod command;
 mod pages;
 mod problem;
+mod retired;
 mod session;
 mod settings;
 mod webhook;
@@ -14,6 +15,7 @@ use tower_service::Service;
 use worker::{Context, Env, HttpRequest, event};
 
 pub use account::AccountData;
+pub use retired::Account;
 
 #[event(fetch)]
 async fn fetch(request: HttpRequest, env: Env, _context: Context) -> worker::Result<Response<Body>> {
