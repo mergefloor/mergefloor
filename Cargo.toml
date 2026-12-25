@@ -11,6 +11,7 @@ repository = "https://github.com/mergefloor/mergefloor"
 publish = false
 
 [workspace.dependencies]
+axum = { version = "0.8", default-features = false, features = ["json"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 indexmap = { version = "2", features = ["serde"] }
 jiff = { version = "1", default-features = false, features = ["js", "serde", "std"] }
