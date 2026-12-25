@@ -1,0 +1,21 @@
+[package]
+name = "mergefloor-github"
+description = "Reads GitHub for MergeFloor, in small steps. A server and a Cloudflare Worker can both use it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+futures-util.workspace = true
+jiff.workspace = true
+mergefloor-core = { path = "../core" }
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
