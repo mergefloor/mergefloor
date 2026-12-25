@@ -24,7 +24,7 @@ use crate::{
     problem::{Problem, Result},
     settings::{is_allowed, signed_app},
 };
-use storage::Uncounted;
+use storage::Rows;
 
 /// Many webhooks arrive together. One step reads them all, because each step writes rows.
 /// When Cloudflare removes the object from memory before that, the check of all repos finds the changes later.
@@ -50,6 +50,9 @@ struct Schedule {
     has_more: bool,
     next_at: Option<Millis>,
     paused_until: Option<Millis>,
+    /// The count is here, because each step writes the schedule anyway. So it needs no row of its own.
+    #[serde(default)]
+    rows: Rows,
 }
 
 type Answer = (StatusCode, String);
@@ -75,7 +78,7 @@ pub struct AccountData {
     engine: RefCell<Option<Arc<Engine>>>,
     token: RefCell<Option<InstallationToken>>,
     /// Read and written rows that are not in the count of the day yet.
-    uncounted: Cell<Uncounted>,
+    uncounted: Cell<(usize, usize)>,
 }
 
 impl DurableObject for AccountData {
@@ -113,7 +116,7 @@ impl AccountData {
             }
             Command::Dashboard { asker, query } => {
                 let visible = self.visible_repos(&engine, &asker).await?;
-                self.dashboard(&engine, &asker, &query, &visible)
+                answers::dashboard(&engine, &asker, &query, &visible)
             }
             Command::SetAreas { asker, areas } => {
                 self.visible_repos(&engine, &asker).await?;
@@ -248,7 +251,7 @@ impl AccountData {
             return Ok(());
         }
         // Before the check of the limit, so that it sees the rows of this step.
-        self.save(&engine)?;
+        self.save_data(&engine)?;
         let now = now();
         let mut paused_until = if let Next::At(until) = step.next { Some(until) } else { None };
         // Stop until midnight UTC, so one customer cannot use up the day of the others.
@@ -263,9 +266,12 @@ impl AccountData {
             Pace::WORKER.check
         };
         let next_at = paused_until.unwrap_or(now + wait).max(now + NEXT_STEP);
-        let schedule = Schedule { has_more: step.next == Next::Now, next_at: Some(next_at), paused_until };
-        engine.store().docs.set(SCHEDULE, &schedule);
-        self.save(&engine)?;
+        engine.store().docs.change(SCHEDULE, |schedule: &mut Schedule| {
+            schedule.has_more = step.next == Next::Now;
+            schedule.next_at = Some(next_at);
+            schedule.paused_until = paused_until;
+        });
+        self.save_count(&engine)?;
         // A webhook during the step can ask for an earlier run.
         if self.state.storage().get_alarm().await?.is_none_or(|asked| asked > next_at) {
             self.state.storage().set_alarm(Duration::from_millis((next_at - now) as u64)).await?;

@@ -14,10 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use url::Url;
 
-use super::{
-    ACCESS_KEYS, AccountData, Answer, OWNER, Owner, SCHEDULE, Schedule, denied, ok,
-    storage::{COUNT, rows_of},
-};
+use super::{ACCESS_KEYS, AccountData, Answer, OWNER, Owner, SCHEDULE, Schedule, denied, ok};
 use crate::{
     command::Asker,
     problem::{Problem, Result},
@@ -77,41 +74,37 @@ impl AccountData {
         self.save(engine)?;
         Ok(access.repos)
     }
+}
 
-    /// The answer for the page. Everything in it comes from the repos in `visible`.
-    pub(super) fn dashboard(
-        &self,
-        engine: &Arc<Engine>,
-        asker: &Asker,
-        query: &Query,
-        visible: &HashSet<String>,
-    ) -> Result<Answer> {
-        let now = now();
-        let request = dashboard::Request::read(query, now)
-            .map_err(|e| Problem::refused(StatusCode::BAD_REQUEST, e.to_string()))?;
-        if now - rows_of(engine, now).at > COUNT {
-            self.save(engine)?;
+/// The answer for the page. Everything in it comes from the repos in `visible`.
+pub(super) fn dashboard(
+    engine: &Arc<Engine>,
+    asker: &Asker,
+    query: &Query,
+    visible: &HashSet<String>,
+) -> Result<Answer> {
+    let now = now();
+    let request =
+        dashboard::Request::read(query, now).map_err(|e| Problem::refused(StatusCode::BAD_REQUEST, e.to_string()))?;
+    let sync = status(engine, now);
+    let mut answer = {
+        let store = engine.store();
+        let mut data = store.read(request.prs_since(), |repo| visible.contains(repo));
+        // A pull request can close an issue of a repo that this person cannot see.
+        data.issue_links.retain(|link| repo_of_issue(&link.url).is_some_and(|repo| visible.contains(&repo)));
+        data.areas = store.areas(&asker.user.to_string());
+        data.quota_samples = store.quota_samples(request.samples_since(now), now);
+        let answer = build_dashboard(&data, &request, now);
+        if query.path.is_none() {
+            return ok(&WithSync { answer, sync });
         }
-        let sync = status(engine, now);
-        let mut answer = {
-            let store = engine.store();
-            let mut data = store.read(request.prs_since(), |repo| visible.contains(repo));
-            // A pull request can close an issue of a repo that this person cannot see.
-            data.issue_links.retain(|link| repo_of_issue(&link.url).is_some_and(|repo| visible.contains(&repo)));
-            data.areas = store.areas(&asker.user.to_string());
-            data.quota_samples = store.quota_samples(request.samples_since(now), now);
-            let answer = build_dashboard(&data, &request, now);
-            if query.path.is_none() {
-                return ok(&WithSync { answer, sync });
-            }
-            serde_json::to_value(answer)?
-        };
-        answer["sync"] = sync;
-        let path = query.path.as_deref().unwrap_or_default();
-        match read_path(&answer, path) {
-            Some(value) => ok(&json!({ "path": path, "value": value })),
-            None => Err(Problem::refused(StatusCode::NOT_FOUND, format!("Nothing at {path}"))),
-        }
+        serde_json::to_value(answer)?
+    };
+    answer["sync"] = sync;
+    let path = query.path.as_deref().unwrap_or_default();
+    match read_path(&answer, path) {
+        Some(value) => ok(&json!({ "path": path, "value": value })),
+        None => Err(Problem::refused(StatusCode::NOT_FOUND, format!("Nothing at {path}"))),
     }
 }
 
