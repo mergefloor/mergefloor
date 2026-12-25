@@ -29,7 +29,6 @@ struct Installed {
 
 #[derive(Debug, Deserialize)]
 struct Repository {
-    full_name: String,
     owner: Account,
 }
 
@@ -70,12 +69,9 @@ pub async fn receive(State(app): State<App>, headers: HeaderMap, body: Bytes) ->
     let change = match event {
         "installation" | "installation_repositories" => {
             Command::Begin { installation: installation.id, account }.run(&app.env, installation.id).await?;
-            Change { repos: true, repo: None }
+            Change { repos: true }
         }
-        "pull_request" | "pull_request_review" => {
-            Change { repo: payload.repository.map(|repo| repo.full_name), repos: false }
-        }
-        "check_suite" | "status" => Change::default(),
+        "pull_request" | "pull_request_review" | "check_suite" | "status" => Change::default(),
         _ => return Ok(StatusCode::NO_CONTENT),
     };
     Command::Change(change).run(&app.env, installation.id).await?;

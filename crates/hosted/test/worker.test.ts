@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import type { Miniflare } from 'miniflare'
-import { command, createBrowser, rows, startService, until, webhook, world } from './service.ts'
+import { command, createBrowser, forgetObject, rows, startService, until, webhook, world } from './service.ts'
 
 let service: Miniflare
 before(async () => { service = await startService() })
@@ -208,6 +208,18 @@ test('other sites cannot send forms', async () => {
   const res = await ada.go('/logout', { method: 'POST', headers: { origin: 'https://evil.test', 'content-type': 'application/x-www-form-urlencoded' } })
   assert.equal(res.status, 403)
   assert.ok(ada.cookies.has('__Host-session'))
+})
+
+test('an object that leaves memory after a webhook still reads the change soon', async () => {
+  const hal = await signedIn('hal')
+  const merged = async () => JSON.parse((await hal.dashboard()).text).total.current.merged
+  // No step is planned for the next 30 minutes now, so only the webhook can bring the new PR.
+  await new Promise((r) => setTimeout(r, 2000))
+  const before = await merged()
+  world.installations[4].repos['hooli/good'].isFresh = true
+  await webhook(service, 'pull_request', { installation: { id: 4 }, repository: { full_name: 'hooli/good', owner: { login: 'hooli' } } })
+  await forgetObject(service, 4)
+  assert.equal(await until(merged, (n) => n > before), before + 1)
 })
 
 test('webhooks: refuse a bad signature, read a new PR, and delete all data on removal', async () => {

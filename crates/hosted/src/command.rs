@@ -14,12 +14,11 @@ pub struct Asker {
     pub token: String,
 }
 
-/// What a webhook tells. The next step reads the new data from GitHub,
+/// What a webhook tells. The next step finds the change at GitHub,
 /// so the content of a webhook is never used as data.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Change {
-    pub repo: Option<String>,
     /// The repos of the installation changed.
     pub repos: bool,
 }

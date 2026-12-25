@@ -26,8 +26,7 @@ use crate::{
 };
 use storage::Rows;
 
-/// Many webhooks arrive together. One step reads them all, because each step writes rows.
-/// When Cloudflare removes the object from memory before that, the check of all repos finds the changes later.
+/// Many webhooks arrive together. One step reads them all, because each step reads and writes many rows.
 const WEBHOOK_WAIT: Millis = MINUTE;
 /// The shortest time between two reads that people ask for. Each one costs points and rows for the whole account.
 const REFRESH: Millis = MINUTE;
@@ -79,11 +78,20 @@ pub struct AccountData {
     token: RefCell<Option<InstallationToken>>,
     /// Read and written rows that are not in the count of the day yet.
     uncounted: Cell<(usize, usize)>,
+    /// A webhook arrived during a step, or between two steps that follow each other at once.
+    is_noted: Cell<bool>,
 }
 
 impl DurableObject for AccountData {
     fn new(state: State, env: Env) -> Self {
-        Self { state, env, engine: RefCell::default(), token: RefCell::default(), uncounted: Cell::default() }
+        Self {
+            state,
+            env,
+            engine: RefCell::default(),
+            token: RefCell::default(),
+            uncounted: Cell::default(),
+            is_noted: Cell::default(),
+        }
     }
 
     async fn fetch(&self, mut request: Request) -> worker::Result<Response> {
@@ -103,6 +111,11 @@ impl DurableObject for AccountData {
 
 impl AccountData {
     async fn answer(&self, command: Command) -> Result<Answer> {
+        // Most webhooks need no data, and a load of all data reads hundreds of rows.
+        if let Command::Change(Change { repos: false }) = command {
+            self.wake().await?;
+            return ok(&());
+        }
         let engine = self.engine()?;
         match command {
             Command::Begin { installation, account } => {
@@ -116,6 +129,7 @@ impl AccountData {
             }
             Command::Dashboard { asker, query } => {
                 let visible = self.visible_repos(&engine, &asker).await?;
+                self.save(&engine)?;
                 answers::dashboard(&engine, &asker, &query, &visible)
             }
             Command::SetAreas { asker, areas } => {
@@ -134,8 +148,10 @@ impl AccountData {
                 self.save(&engine)?;
                 ok(&())
             }
-            Command::Change(change) => {
-                self.note(&engine, &change).await?;
+            Command::Change(_) => {
+                if engine.store().docs.has(OWNER) {
+                    self.forget_repos(&engine).await?;
+                }
                 ok(&())
             }
             Command::Wipe => {
@@ -161,42 +177,39 @@ impl AccountData {
                 store.docs.remove(&format!("{ACCESS_KEYS}{}", asker.user));
             }
             engine.forget_repo_list();
-            engine.note_change(None);
+            engine.check_soon();
             self.save(engine)?;
-            self.wake(engine).await?;
+            self.wake().await?;
         }
         Ok((StatusCode::ACCEPTED, "{}".into()))
     }
 
-    async fn note(&self, engine: &Arc<Engine>, change: &Change) -> Result<()> {
-        if !engine.store().docs.has(OWNER) {
-            return Ok(());
-        }
-        if change.repos {
-            engine.forget_repo_list();
-            // The repos of the app changed, so ask again what people can see.
+    /// The installed repos changed, so the app reads their list again, and asks again what people can see.
+    async fn forget_repos(&self, engine: &Arc<Engine>) -> Result<()> {
+        engine.forget_repo_list();
+        {
             let mut store = engine.store();
             let people: Vec<_> = store.docs.keys(ACCESS_KEYS).map(|user| format!("{ACCESS_KEYS}{user}")).collect();
             for key in people {
                 store.docs.remove(&key);
             }
         }
-        engine.note_change(change.repo.as_deref());
-        // A busy account gets hundreds of webhooks each hour, so the notes stay in memory until the next step.
-        // When the object stops before that, the next check of all repos finds the changes.
-        if change.repos {
-            self.save(engine)?;
-        }
-        self.wake(engine).await
+        self.save(engine)?;
+        self.wake().await
     }
 
-    /// Makes the next step come soon, except when the account must wait.
-    async fn wake(&self, engine: &Arc<Engine>) -> Result<()> {
+    /// Makes the next step come soon, except when the account must wait. The step sees that it comes before its
+    /// time, and looks for changes. So the alarm is the note, and Cloudflare keeps it when it removes the object
+    /// from memory, which occurs some seconds after a request.
+    async fn wake(&self) -> Result<()> {
+        self.is_noted.set(true);
         let wait = self.env.var("WEBHOOK_WAIT_MS").ok().and_then(|text| text.to_string().parse().ok());
         let (now, wait) = (now(), wait.unwrap_or(WEBHOOK_WAIT));
-        let schedule: Schedule = engine.store().docs.get(SCHEDULE).unwrap_or_default();
-        let next = self.state.storage().get_alarm().await?;
-        if next.is_none_or(|next| next > now + wait) && schedule.paused_until.is_none_or(|until| until <= now) {
+        if self.state.storage().get_alarm().await?.is_some_and(|next| next <= now + wait) {
+            return Ok(());
+        }
+        let Some(schedule) = self.saved_schedule()? else { return Ok(()) };
+        if schedule.paused_until.is_none_or(|until| until <= now) {
             self.state.storage().set_alarm(Duration::from_millis(wait as u64)).await?;
         }
         Ok(())
@@ -242,6 +255,12 @@ impl AccountData {
         }
         if !self.refresh_token(&engine, owner.installation).await? {
             return self.wipe().await;
+        }
+        let schedule: Schedule = engine.store().docs.get(SCHEDULE).unwrap_or_default();
+        let is_early = schedule.next_at.is_some_and(|planned| now() < planned - NEXT_STEP);
+        // A pause can hide webhooks, so the first step after it looks for changes too.
+        if self.is_noted.take() || is_early || schedule.paused_until.is_some() {
+            engine.check_soon();
         }
         let step = engine.step().await;
         if let Some(error) = &step.error {

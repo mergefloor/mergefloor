@@ -17,7 +17,7 @@ use crate::problem::Result;
 
 /// All customers share 100,000 written rows and 5 million read rows for each day. One account can use this many.
 const DAILY_WRITES: usize = 15_000;
-const DAILY_READS: usize = 500_000;
+const DAILY_READS: usize = 750_000;
 
 /// The rows that this account used on one day.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
@@ -57,9 +57,26 @@ impl AccountData {
         let store = Store::load(docs, blocks.into_iter().map(|block| block.body))?;
         let engine = Arc::new(Engine::new(GitHub::default(), store, Pace::WORKER));
         *self.engine.borrow_mut() = Some(engine.clone());
-        // A load reads all rows, and Cloudflare can remove the object at any time after this request.
-        self.save_count(&engine)?;
         Ok(engine)
+    }
+
+    /// The schedule, without a load of all data. None when the object has no account.
+    pub(super) fn saved_schedule(&self) -> Result<Option<Schedule>> {
+        #[derive(Deserialize)]
+        struct Doc {
+            body: String,
+        }
+        if let Some(engine) = &*self.engine.borrow() {
+            let store = engine.store();
+            return Ok(store.docs.has(OWNER).then(|| store.docs.get(SCHEDULE).unwrap_or_default()));
+        }
+        self.execute::<Value>(SCHEMA, Vec::new())?;
+        let read = |key: &str| self.execute::<Doc>("SELECT body FROM docs WHERE key = ?", vec![key.into()]);
+        if read(OWNER)?.is_empty() {
+            return Ok(None);
+        }
+        let schedule = read(SCHEDULE)?.pop().and_then(|doc| serde_json::from_str(&doc.body).ok());
+        Ok(Some(schedule.unwrap_or_default()))
     }
 
     pub(super) fn write(&self, writes: Vec<Write>) -> Result<()> {

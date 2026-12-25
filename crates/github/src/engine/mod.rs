@@ -152,12 +152,9 @@ impl Engine {
         self.store().docs.change(STATE, change);
     }
 
-    /// Notes that something changed at GitHub. The next step reads it.
-    pub fn note_change(&self, repo: Option<&str>) {
-        if let Some(repo) = repo {
-            self.store().change_repo(repo, |repo| repo.is_dirty = true);
-        }
-        self.change_state(|state| state.wants_inspection = true);
+    /// Makes the next step look for changes in all repos, and inspect the open pull requests.
+    pub fn check_soon(&self) {
+        self.change_state(|state| (state.checked_at, state.wants_inspection) = (None, true));
     }
 
     /// Makes the next step read the list of repos, and check all repos.
