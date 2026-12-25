@@ -2,7 +2,7 @@ name: Deploy
 on:
   push:
     branches: [main]
-    paths: [Cargo.lock, Cargo.toml, crates/**, public/**, .github/workflows/deploy.yml]
+    paths: [Cargo.lock, Cargo.toml, crates/**, public/**, .github/actions/hosted/**, .github/workflows/deploy.yml]
   workflow_dispatch:
 permissions:
   contents: read
