@@ -9,9 +9,9 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  test:
+  checks:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: tupe12334/linecheck@v1.2.2
@@ -43,3 +43,22 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.24.3 git /repo --redact --no-banner
+  hosted:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: crates/hosted
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/hosted
+      - run: worker-build --release
+      - run: pnpm test
+  # The branch rule asks for this name. It fails when one of the jobs did not pass.
+  test:
+    if: always()
+    needs: [checks, hosted]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "${{ needs.checks.result }} ${{ needs.hosted.result }}" = "success success"

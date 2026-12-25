@@ -1,0 +1,38 @@
+name: Deploy
+on:
+  push:
+    branches: [main]
+    paths: [Cargo.lock, Cargo.toml, crates/**, public/**, .github/workflows/deploy.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: deploy
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: production
+      url: https://app.mergefloor.com
+    defaults:
+      run:
+        working-directory: crates/hosted
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/hosted
+      - run: worker-build --release
+      - run: pnpm test
+      - name: Deploy the Worker with its secrets
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          APP_CLIENT_SECRET: ${{ secrets.APP_CLIENT_SECRET }}
+          APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
+          APP_WEBHOOK_SECRET: ${{ secrets.APP_WEBHOOK_SECRET }}
+          SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
+          ALLOWED_ACCOUNTS: ${{ secrets.ALLOWED_ACCOUNTS }}
+        run: pnpm run deploy
+      - name: Check that the service answers
+        run: curl -fsS --retry 6 --retry-delay 5 --retry-all-errors https://app.mergefloor.com/ | grep -q 'Sign in with GitHub'
