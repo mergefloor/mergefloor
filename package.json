@@ -12,7 +12,8 @@
     "start": "node --disable-warning=ExperimentalWarning src/server.ts",
     "demo": "node --disable-warning=ExperimentalWarning src/demo.ts",
     "test": "node --disable-warning=ExperimentalWarning --test test/*.test.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "lint": "node scripts/eslint-with-typescript6.cjs ."
   },
   "dependencies": {
     "@hono/node-server": "^2.1.13",
@@ -22,6 +23,9 @@
   },
   "devDependencies": {
     "@types/node": "^22.20.8",
+    "@typescript/typescript6": "6.0.2",
+    "eslint": "^9.39.5",
+    "eslint-config-agent": "^3.1.0",
     "typescript": "^7.1.2"
   }
 }
