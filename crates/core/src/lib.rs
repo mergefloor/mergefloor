@@ -3,6 +3,7 @@
 //! This crate has no network, file or database code, so the local server and
 //! the Cloudflare Worker give the same answers.
 
+pub mod dashboard;
 pub mod error;
 pub mod path;
 pub mod pull_request;
