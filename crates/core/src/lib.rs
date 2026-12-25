@@ -5,7 +5,9 @@
 
 pub mod error;
 pub mod path;
+pub mod pull_request;
 pub mod quota;
+pub mod repos;
 pub mod span;
 pub mod stats;
 

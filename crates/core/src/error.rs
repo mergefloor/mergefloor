@@ -12,3 +12,31 @@ pub enum SpanError {
     #[error("The start can be one year ago at most")]
     TooOld,
 }
+
+/// Why a request of the page is not valid.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RequestError {
+    #[error(transparent)]
+    Span(#[from] SpanError),
+    #[error("Bad stale value")]
+    Stale,
+}
+
+/// Why the areas of a person are not valid.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AreaError {
+    #[error("Send a list of areas")]
+    NoList,
+    #[error("Use at most {0} areas")]
+    TooMany(usize),
+    #[error("Each area needs a name of 1 to {0} characters, without a comma")]
+    Name(usize),
+    #[error("The name {0} is not available. Use a different name")]
+    NameTaken(String),
+    #[error("{area}: use at most {count} patterns of {length} characters")]
+    TooManyPatterns { area: String, count: usize, length: usize },
+    #[error("{0}: use owner/repo, owner/name-* or topic:name")]
+    NoPattern(String),
+    #[error("{area}: use owner/repo, owner/name-* or topic:name, not {pattern}")]
+    WrongPattern { area: String, pattern: String },
+}
