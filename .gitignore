@@ -1,5 +1,5 @@
 node_modules/
-*.db*
-.DS_Store
 target/
 crates/hosted/build/
+*.db*
+.DS_Store

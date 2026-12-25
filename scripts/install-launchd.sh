@@ -8,17 +8,16 @@ plist=$HOME/Library/LaunchAgents/$label.plist
 log=$HOME/Library/Logs/mergefloor.log
 domain=gui/$(id -u)
 
-export PATH=/opt/homebrew/bin:/usr/local/bin:$PATH
-node=$(command -v node)
+export PATH=$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH
 gh auth token >/dev/null || { echo "Run 'gh auth login' first." >&2; exit 1; }
 
-# Install first. If this fails, the running service stays up.
-cd "$root"
-pnpm install --frozen-lockfile --prod
+# Build first. If this fails, the running service stays up. A running program keeps its old file.
+share=$HOME/.local/share
+mkdir -p -m 700 "$share/mergefloor"
+cargo install --locked --path "$root/crates/server" --root "$share/mergefloor"
 
 # The app was named repo-pace before version 0.10.0. Stop the old agent and take its data.
 old=io.github.tupe12334.repo-pace
-share=$HOME/.local/share
 if [ -f "$HOME/Library/LaunchAgents/$old.plist" ]; then
   launchctl bootout "$domain/$old" 2>/dev/null || true
   for _ in $(seq 20); do launchctl print "$domain/$old" >/dev/null 2>&1 || break; sleep 0.5; done
@@ -42,11 +41,9 @@ cat > "$plist" <<PLIST
 <plist version="1.0"><dict>
   <key>Label</key><string>$label</string>
   <key>ProgramArguments</key><array>
-    <string>$node</string>
-    <string>--disable-warning=ExperimentalWarning</string>
-    <string>$root/src/server.ts</string>
+    <string>$share/mergefloor/bin/mergefloor</string>
   </array>
-  <key>WorkingDirectory</key><string>$root</string>
+  <key>WorkingDirectory</key><string>$share/mergefloor</string>
   <key>EnvironmentVariables</key><dict>
     <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
     <key>PORT</key><string>$port</string>

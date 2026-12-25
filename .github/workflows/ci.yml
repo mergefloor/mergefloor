@@ -9,7 +9,7 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  checks:
+  rust:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -17,32 +17,21 @@ jobs:
       - uses: tupe12334/linecheck@v1.2.2
         with:
           version: 1.2.1
-      - uses: pnpm/action-setup@v6
-        with:
-          version: 10.15.0
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm typecheck
-      - run: pnpm test
-      - run: docker build .
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
       - run: cargo clippy --locked --workspace --exclude mergefloor-hosted --all-targets -- -D warnings
       - run: cargo clippy --locked --package mergefloor-hosted --target wasm32-unknown-unknown -- -D warnings
       - run: cargo test --locked --workspace --exclude mergefloor-hosted
-      - run: cargo build --locked --workspace --exclude mergefloor --target wasm32-unknown-unknown
-  secrets:
+  image:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - run: docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.24.3 git /repo --redact --no-banner
+      - run: docker build --tag mergefloor .
+      - name: Start the image with the demo
+        run: |
+          docker run --detach --publish 4870:4870 mergefloor --demo
+          curl --fail --silent --show-error --retry 10 --retry-delay 1 --retry-all-errors --output /dev/null http://localhost:4870/api/dashboard
   hosted:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -54,11 +43,20 @@ jobs:
       - uses: ./.github/actions/hosted
       - run: worker-build --release
       - run: pnpm test
-  # The branch rule asks for this name. It fails when one of the jobs did not pass.
-  test:
-    if: always()
-    needs: [checks, hosted]
+  secrets:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - run: test "${{ needs.checks.result }} ${{ needs.hosted.result }}" = "success success"
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.24.3 git /repo --redact --no-banner
+  # The branch rule asks for this name. It fails when one of the jobs did not pass.
+  test:
+    if: always()
+    needs: [rust, image, hosted]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "${{ needs.rust.result }} ${{ needs.image.result }} ${{ needs.hosted.result }}" = "success success success"
