@@ -1,5 +1,7 @@
 [workspace]
 members = ["crates/*"]
+# The pages of the Worker are here before its code is. The next PR removes this line.
+exclude = ["crates/hosted"]
 resolver = "3"
 
 [workspace.package]
