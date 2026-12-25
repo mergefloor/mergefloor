@@ -13,6 +13,15 @@ pub enum SpanError {
     TooOld,
 }
 
+/// Why a request of the page is not valid.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RequestError {
+    #[error(transparent)]
+    Span(#[from] SpanError),
+    #[error("Bad stale value")]
+    Stale,
+}
+
 /// Why the areas of a person are not valid.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AreaError {
