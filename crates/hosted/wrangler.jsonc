@@ -1,0 +1,20 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "mergefloor-app",
+  "account_id": "15779a5d57d42b0c6fec1818ae80e758",
+  "main": "build/index.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  // The domain app.mergefloor.com is in the infrastructure repository, in cloudflare.tf.
+  "assets": { "directory": "../../public", "binding": "ASSETS", "html_handling": "none", "not_found_handling": "none" },
+  "durable_objects": { "bindings": [{ "name": "ACCOUNTS", "class_name": "AccountData" }] },
+  // The two old classes had other formats. Their data is deleted, and GitHub gives it again.
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Tenant"] },
+    { "tag": "v2", "deleted_classes": ["Tenant"], "new_sqlite_classes": ["Account"] },
+    { "tag": "v3", "deleted_classes": ["Account"], "new_sqlite_classes": ["AccountData"] }
+  ],
+  // The secrets are APP_CLIENT_SECRET, APP_PRIVATE_KEY, APP_WEBHOOK_SECRET, SESSION_SECRET and ALLOWED_ACCOUNTS.
+  "vars": { "APP_ID": "6370943", "APP_SLUG": "mergefloor", "APP_CLIENT_ID": "Iv23liTklsP7OLmOcUDH" },
+  "observability": { "enabled": true, "traces": { "enabled": true } }
+}
