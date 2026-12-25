@@ -14,7 +14,7 @@ crate-type = ["cdylib"]
 [dependencies]
 axum = { workspace = true, features = ["form", "query"] }
 axum-extra = { version = "0.12", default-features = false, features = ["cookie-private"] }
-base64 = "0.22"
+base64 = "0.23"
 # The session key comes from a secret of 32 bytes.
 cookie = { version = "0.18", features = ["key-expansion"] }
 # The cookies and the signature need random numbers from the Worker.
