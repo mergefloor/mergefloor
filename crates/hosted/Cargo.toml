@@ -20,14 +20,14 @@ cookie = { version = "0.18", features = ["key-expansion"] }
 # The cookies and the signature need random numbers from the Worker.
 getrandom = { version = "0.2", features = ["js"] }
 hex = "0.4"
-hmac = "0.12"
+hmac = "0.13"
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
 mergefloor-core = { path = "../core" }
 mergefloor-github = { path = "../github" }
 mergefloor-web = { path = "../web" }
 serde.workspace = true
 serde_json.workspace = true
-sha2 = "0.10"
+sha2 = "0.11"
 time = { version = "0.3", default-features = false, features = ["wasm-bindgen"] }
 tower-service = "0.3"
 url = "2"

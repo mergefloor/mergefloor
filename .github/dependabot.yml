@@ -4,6 +4,8 @@ updates:
     directory: /
     schedule: { interval: weekly }
     groups:
+      # Both use the same interface library, so they only work together. For cargo, 0.12 to 0.13 is a major step.
+      hmac-and-sha2: { patterns: [hmac, sha2] }
       all: { patterns: ['*'], update-types: [minor, patch] }
   - package-ecosystem: npm
     directory: /crates/hosted
