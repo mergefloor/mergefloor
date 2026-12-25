@@ -12,13 +12,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use worker::SqlStorageValue;
 
-use super::{AccountData, Answer, OWNER, ok};
+use super::{AccountData, Answer, OWNER, SCHEDULE, Schedule, ok};
 use crate::problem::Result;
 
 /// All customers share 100,000 written rows and 5 million read rows for each day. One account can use this many.
 const DAILY_WRITES: usize = 15_000;
-const DAILY_READS: usize = 500_000;
-const ROWS: &str = "rows";
+const DAILY_READS: usize = 750_000;
 
 /// The rows that this account used on one day.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
@@ -26,7 +25,6 @@ pub(super) struct Rows {
     day: Millis,
     read: usize,
     written: usize,
-    pub(super) at: Millis,
 }
 
 impl AccountData {
@@ -62,6 +60,25 @@ impl AccountData {
         Ok(engine)
     }
 
+    /// The schedule, without a load of all data. None when the object has no account.
+    pub(super) fn saved_schedule(&self) -> Result<Option<Schedule>> {
+        #[derive(Deserialize)]
+        struct Doc {
+            body: String,
+        }
+        if let Some(engine) = &*self.engine.borrow() {
+            let store = engine.store();
+            return Ok(store.docs.has(OWNER).then(|| store.docs.get(SCHEDULE).unwrap_or_default()));
+        }
+        self.execute::<Value>(SCHEMA, Vec::new())?;
+        let read = |key: &str| self.execute::<Doc>("SELECT body FROM docs WHERE key = ?", vec![key.into()]);
+        if read(OWNER)?.is_empty() {
+            return Ok(None);
+        }
+        let schedule = read(SCHEDULE)?.pop().and_then(|doc| serde_json::from_str(&doc.body).ok());
+        Ok(Some(schedule.unwrap_or_default()))
+    }
+
     pub(super) fn write(&self, writes: Vec<Write>) -> Result<()> {
         for write in writes {
             let (sql, values): (_, Vec<SqlStorageValue>) = match write {
@@ -80,27 +97,33 @@ impl AccountData {
         Ok(())
     }
 
-    /// Saves all changes, and counts the rows. Does nothing when a removal replaced this engine.
+    /// Saves all changes, and counts the rows.
     pub(super) fn save(&self, engine: &Arc<Engine>) -> Result<()> {
+        self.save_data(engine)?;
+        if self.uncounted.get() == (0, 0) { Ok(()) } else { self.save_count(engine) }
+    }
+
+    /// Saves all changes. Does nothing when a removal replaced this engine.
+    pub(super) fn save_data(&self, engine: &Arc<Engine>) -> Result<()> {
         if !self.engine.borrow().as_ref().is_some_and(|current| Arc::ptr_eq(current, engine)) {
             return Ok(());
         }
         let writes = engine.store().take_writes();
-        self.write(writes)?;
-        let (read, written) = self.uncounted.take();
-        // An object without an account, for example after a removal, stores nothing.
-        if (read, written) == (0, 0) || !engine.store().docs.has(OWNER) {
+        self.write(writes)
+    }
+
+    /// Adds the new rows to the count of the day, and saves it with the schedule.
+    /// An object without an account, for example after a removal, stores nothing.
+    pub(super) fn save_count(&self, engine: &Arc<Engine>) -> Result<()> {
+        if !engine.store().docs.has(OWNER) {
             return Ok(());
         }
-        // The write of the count is one more row.
-        let old = rows_of(engine, now());
-        let rows = Rows { read: old.read + read, written: old.written + written + 1, at: now(), ..old };
-        let writes = {
-            let mut store = engine.store();
-            store.docs.set(ROWS, &rows);
-            store.take_writes()
-        };
-        self.write(writes)?;
+        let (read, written) = self.used_today(engine, now());
+        engine.store().docs.change(SCHEDULE, |schedule: &mut Schedule| {
+            // The write of the count is one more row.
+            schedule.rows = Rows { day: now() / DAY, read, written: written + 1 };
+        });
+        self.save_data(engine)?;
         self.uncounted.take();
         Ok(())
     }
@@ -110,22 +133,28 @@ impl AccountData {
         struct Count {
             stored: usize,
         }
-        self.save(engine)?;
+        let uncounted = self.uncounted.get();
         let sql = "SELECT (SELECT count(*) FROM docs) + (SELECT count(*) FROM blocks) AS stored";
         let count: Vec<Count> = self.execute(sql, Vec::new())?;
-        self.uncounted.take();
-        let Rows { read, written, .. } = rows_of(engine, now());
-        ok(&json!({ "stored": count.first().map(|count| count.stored), "read": read, "written": written }))
+        self.uncounted.set(uncounted);
+        let (read, written) = self.used_today(engine, now());
+        ok(&json!({
+            "stored": count.first().map(|count| count.stored),
+            "read": read,
+            "written": written,
+        }))
     }
-}
 
-pub(super) fn rows_of(engine: &Engine, now: Millis) -> Rows {
-    let day = now / DAY;
-    let rows: Option<Rows> = engine.store().docs.get(ROWS);
-    rows.filter(|rows| rows.day == day).unwrap_or(Rows { day, ..Rows::default() })
-}
+    /// The read and written rows of today, with the ones that are not counted yet.
+    fn used_today(&self, engine: &Engine, now: Millis) -> (usize, usize) {
+        let schedule: Schedule = engine.store().docs.get(SCHEDULE).unwrap_or_default();
+        let counted = if schedule.rows.day == now / DAY { schedule.rows } else { Rows::default() };
+        let (read, written) = self.uncounted.get();
+        (counted.read + read, counted.written + written)
+    }
 
-pub(super) fn is_over_limit(engine: &Engine, now: Millis) -> bool {
-    let rows = rows_of(engine, now);
-    rows.written >= DAILY_WRITES || rows.read >= DAILY_READS
+    pub(super) fn is_over_limit(&self, engine: &Engine, now: Millis) -> bool {
+        let (read, written) = self.used_today(engine, now);
+        written >= DAILY_WRITES || read >= DAILY_READS
+    }
 }

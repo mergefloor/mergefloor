@@ -7,6 +7,7 @@ const crate = join(import.meta.dirname, '..')
 /** `worker-build --release` makes this folder. */
 const build = join(crate, 'build')
 const WEBHOOK_SECRET = 'webhook-secret'
+const SCRIPT = 'mergefloor'
 export const ORIGIN = 'https://app.test'
 
 interface FakeRepo { prs: number; /** This many PRs changed just now. */ updatedNow?: number; /** GitHub answers each read of this repo with an error. */ isBroken?: boolean; issueRepo?: string; /** Adds a PR that merged just now. */ isFresh?: boolean }
@@ -57,7 +58,7 @@ function graphql(installation: number, body: { query: string; variables?: Record
   const data: Record<string, unknown> = { rateLimit }
   for (const [, alias, owner, repo, inner] of body.query.matchAll(/(r\d+): repository\(owner:"([^"]+)",name:"([^"]+)"\) \{ (.*)/g)) {
     const name = `${owner}/${repo}`
-    if (inner.startsWith('pullRequests(')) data[alias] = { pullRequests: { nodes: [{ updatedAt: iso(1) }] } }
+    if (inner.startsWith('pullRequests(')) data[alias] = { pullRequests: { nodes: pullRequests(name, repos[name], null, false).nodes.slice(0, 1) } }
     else data[alias] = Object.fromEntries([...inner.matchAll(/(p(\d+)): pullRequest/g)].map(([, p]) => [p, {
       isDraft: false, reviewDecision: null, mergeable: 'MERGEABLE', commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] },
       timelineItems: { nodes: [null] },
@@ -116,7 +117,7 @@ async function outbound(request: MfRequest): Promise<MfResponse> {
 export async function startService() {
   const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } })
   const service = new Miniflare(convertV4MiniflareOptions({
-    compatibilityDate: '2026-12-01', modulesRoot: build,
+    name: SCRIPT, compatibilityDate: '2026-12-01', modulesRoot: build,
     modules: [{ type: 'ESModule', path: join(build, 'index.js') }, { type: 'CompiledWasm', path: join(build, 'index_bg.wasm') }],
     durableObjects: { ACCOUNTS: { className: 'AccountData', useSQLite: true } },
     assets: { directory: join(crate, '../../public'), binding: 'ASSETS', routerConfig: { has_user_worker: true }, assetConfig: { html_handling: 'none' } },
@@ -183,3 +184,6 @@ export async function command(service: Miniflare, installation: number, body: ob
 /** The rows that an account stores, and the ones that it used today. */
 export const rows = async (service: Miniflare, installation: number) =>
   JSON.parse((await command(service, installation, { do: 'rows' })).text) as { stored: number; read: number; written: number }
+/** Removes the object of an installation from memory, as Cloudflare does some seconds after a request. */
+export const forgetObject = (service: Miniflare, installation: number) =>
+  service.unsafeEvictDurableObject(SCRIPT, 'AccountData', { name: String(installation) })

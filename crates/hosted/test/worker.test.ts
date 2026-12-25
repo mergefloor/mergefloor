@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import type { Miniflare } from 'miniflare'
-import { command, createBrowser, rows, startService, until, webhook, world } from './service.ts'
+import { command, createBrowser, forgetObject, rows, startService, until, webhook, world } from './service.ts'
 
 let service: Miniflare
 before(async () => { service = await startService() })
@@ -112,8 +112,23 @@ test('a large account needs few rows, for the first read and for each webhook', 
   const change = { installation: { id: 2 }, repository: { full_name: 'globex/large', owner: { login: 'globex' } } }
   for (let i = 0; i < 50; i++) await webhook(service, 'check_suite', change)
   const later = await rows(service, 2)
-  assert.ok(later.written - first.written < 15, `50 webhooks wrote ${later.written - first.written} rows`)
+  // A few steps can run during the webhooks, and each one writes some rows. One row for each webhook would be 50.
+  assert.ok(later.written - first.written < 50, `50 webhooks wrote ${later.written - first.written} rows`)
   assert.ok(later.read - first.read < 50, `50 webhooks read ${later.read - first.read} rows`)
+})
+
+test('a normal webhook writes no row, and a change of the installed repos is saved at once, because it can remove access', async () => {
+  const installation = { id: 2, account: { login: 'globex' } }
+  // Each step writes rows, so wait until no step runs.
+  const quiet = () => new Promise((r) => setTimeout(r, 2000))
+  await quiet()
+  const before = await rows(service, 2)
+  await webhook(service, 'pull_request', { installation, repository: { full_name: 'globex/large', owner: { login: 'globex' } } })
+  assert.equal((await rows(service, 2)).written, before.written)
+  await quiet()
+  const later = await rows(service, 2)
+  await webhook(service, 'installation_repositories', { action: 'removed', installation })
+  assert.ok((await rows(service, 2)).written > later.written)
 })
 
 test('a repo that GitHub cannot read does not stop the others, and does not repeat for ever', async () => {
@@ -195,6 +210,18 @@ test('other sites cannot send forms', async () => {
   assert.ok(ada.cookies.has('__Host-session'))
 })
 
+test('an object that leaves memory after a webhook still reads the change soon', async () => {
+  const hal = await signedIn('hal')
+  const merged = async () => JSON.parse((await hal.dashboard()).text).total.current.merged
+  // No step is planned for the next 30 minutes now, so only the webhook can bring the new PR.
+  await new Promise((r) => setTimeout(r, 2000))
+  const before = await merged()
+  world.installations[4].repos['hooli/good'].isFresh = true
+  await webhook(service, 'pull_request', { installation: { id: 4 }, repository: { full_name: 'hooli/good', owner: { login: 'hooli' } } })
+  await forgetObject(service, 4)
+  assert.equal(await until(merged, (n) => n > before), before + 1)
+})
+
 test('webhooks: refuse a bad signature, read a new PR, and delete all data on removal', async () => {
   const change = { installation: { id: 1 }, repository: { full_name: 'acme/web', owner: { login: 'acme' } } }
   assert.equal((await webhook(service, 'pull_request', change, `sha256=${'0'.repeat(64)}`)).status, 401)
@@ -236,9 +263,11 @@ test('a copy of the cookie of a person who signed out gets no data, also while t
 })
 
 test('an area cannot be so large that the database refuses its row', async () => {
+  // The database refuses a row of 2 MB. The server refuses such a body too, but then the connection can close before
+  // all of it is sent. So this body is a little smaller, and the check of the areas must refuse it.
   const ada = await signedIn('ada')
-  const patterns = Array.from({ length: 200_000 }, (_, i) => `acme/repo-${i}`).join(',')
+  const patterns = Array.from({ length: 100_000 }, (_, i) => `acme/repo-${i}`).join(',')
   const put = await ada.go('/api/areas', { method: 'PUT', body: JSON.stringify([{ name: 'Huge', patterns }]), headers: { 'content-type': 'application/json' } })
-  assert.equal(put.status, 413)
+  assert.equal(put.status, 400)
   assert.equal((await ada.dashboard()).status, 200)
 })

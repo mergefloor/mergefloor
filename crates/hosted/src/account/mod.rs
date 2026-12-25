@@ -24,10 +24,10 @@ use crate::{
     problem::{Problem, Result},
     settings::{is_allowed, signed_app},
 };
-use storage::is_over_limit;
+use storage::Rows;
 
-/// Many webhooks arrive together. One step reads them all, because each step writes rows.
-const WEBHOOK_WAIT: Millis = 20_000;
+/// Many webhooks arrive together. One step reads them all, because each step reads and writes many rows.
+const WEBHOOK_WAIT: Millis = MINUTE;
 /// The shortest time between two reads that people ask for. Each one costs points and rows for the whole account.
 const REFRESH: Millis = MINUTE;
 const NEXT_STEP: Millis = 1000;
@@ -49,6 +49,9 @@ struct Schedule {
     has_more: bool,
     next_at: Option<Millis>,
     paused_until: Option<Millis>,
+    /// The count is here, because each step writes the schedule anyway. So it needs no row of its own.
+    #[serde(default)]
+    rows: Rows,
 }
 
 type Answer = (StatusCode, String);
@@ -75,11 +78,20 @@ pub struct AccountData {
     token: RefCell<Option<InstallationToken>>,
     /// Read and written rows that are not in the count of the day yet.
     uncounted: Cell<(usize, usize)>,
+    /// A webhook arrived during a step, or between two steps that follow each other at once.
+    is_noted: Cell<bool>,
 }
 
 impl DurableObject for AccountData {
     fn new(state: State, env: Env) -> Self {
-        Self { state, env, engine: RefCell::default(), token: RefCell::default(), uncounted: Cell::default() }
+        Self {
+            state,
+            env,
+            engine: RefCell::default(),
+            token: RefCell::default(),
+            uncounted: Cell::default(),
+            is_noted: Cell::default(),
+        }
     }
 
     async fn fetch(&self, mut request: Request) -> worker::Result<Response> {
@@ -99,6 +111,11 @@ impl DurableObject for AccountData {
 
 impl AccountData {
     async fn answer(&self, command: Command) -> Result<Answer> {
+        // Most webhooks need no data, and a load of all data reads hundreds of rows.
+        if let Command::Change(Change { repos: false }) = command {
+            self.wake().await?;
+            return ok(&());
+        }
         let engine = self.engine()?;
         match command {
             Command::Begin { installation, account } => {
@@ -112,12 +129,13 @@ impl AccountData {
             }
             Command::Dashboard { asker, query } => {
                 let visible = self.visible_repos(&engine, &asker).await?;
-                self.dashboard(&engine, &asker, &query, &visible)
+                self.save(&engine)?;
+                answers::dashboard(&engine, &asker, &query, &visible)
             }
             Command::SetAreas { asker, areas } => {
                 self.visible_repos(&engine, &asker).await?;
                 let areas = read_areas(&areas).map_err(|e| Problem::refused(StatusCode::BAD_REQUEST, e.to_string()))?;
-                if is_over_limit(&engine, now()) {
+                if self.is_over_limit(&engine, now()) {
                     return Err(over_limit());
                 }
                 engine.set_areas(&asker.user.to_string(), &areas);
@@ -130,8 +148,10 @@ impl AccountData {
                 self.save(&engine)?;
                 ok(&())
             }
-            Command::Change(change) => {
-                self.note(&engine, &change).await?;
+            Command::Change(_) => {
+                if engine.store().docs.has(OWNER) {
+                    self.forget_repos(&engine).await?;
+                }
                 ok(&())
             }
             Command::Wipe => {
@@ -145,7 +165,7 @@ impl AccountData {
     async fn refresh(&self, engine: &Arc<Engine>, asker: &Asker) -> Result<Answer> {
         self.visible_repos(engine, asker).await?;
         let now = now();
-        if is_over_limit(engine, now) {
+        if self.is_over_limit(engine, now) {
             return Err(over_limit());
         }
         let last: Option<Millis> = engine.store().docs.get(REFRESHED);
@@ -157,38 +177,39 @@ impl AccountData {
                 store.docs.remove(&format!("{ACCESS_KEYS}{}", asker.user));
             }
             engine.forget_repo_list();
-            engine.note_change(None);
+            engine.check_soon();
             self.save(engine)?;
-            self.wake(engine).await?;
+            self.wake().await?;
         }
         Ok((StatusCode::ACCEPTED, "{}".into()))
     }
 
-    async fn note(&self, engine: &Arc<Engine>, change: &Change) -> Result<()> {
-        if !engine.store().docs.has(OWNER) {
-            return Ok(());
-        }
-        if change.repos {
-            engine.forget_repo_list();
-            // The repos of the app changed, so ask again what people can see.
+    /// The installed repos changed, so the app reads their list again, and asks again what people can see.
+    async fn forget_repos(&self, engine: &Arc<Engine>) -> Result<()> {
+        engine.forget_repo_list();
+        {
             let mut store = engine.store();
             let people: Vec<_> = store.docs.keys(ACCESS_KEYS).map(|user| format!("{ACCESS_KEYS}{user}")).collect();
             for key in people {
                 store.docs.remove(&key);
             }
         }
-        engine.note_change(change.repo.as_deref());
         self.save(engine)?;
-        self.wake(engine).await
+        self.wake().await
     }
 
-    /// Makes the next step come soon, except when the account must wait.
-    async fn wake(&self, engine: &Arc<Engine>) -> Result<()> {
+    /// Makes the next step come soon, except when the account must wait. The step sees that it comes before its
+    /// time, and looks for changes. So the alarm is the note, and Cloudflare keeps it when it removes the object
+    /// from memory, which occurs some seconds after a request.
+    async fn wake(&self) -> Result<()> {
+        self.is_noted.set(true);
         let wait = self.env.var("WEBHOOK_WAIT_MS").ok().and_then(|text| text.to_string().parse().ok());
         let (now, wait) = (now(), wait.unwrap_or(WEBHOOK_WAIT));
-        let schedule: Schedule = engine.store().docs.get(SCHEDULE).unwrap_or_default();
-        let next = self.state.storage().get_alarm().await?;
-        if next.is_none_or(|next| next > now + wait) && schedule.paused_until.is_none_or(|until| until <= now) {
+        if self.state.storage().get_alarm().await?.is_some_and(|next| next <= now + wait) {
+            return Ok(());
+        }
+        let Some(schedule) = self.saved_schedule()? else { return Ok(()) };
+        if schedule.paused_until.is_none_or(|until| until <= now) {
             self.state.storage().set_alarm(Duration::from_millis(wait as u64)).await?;
         }
         Ok(())
@@ -235,6 +256,12 @@ impl AccountData {
         if !self.refresh_token(&engine, owner.installation).await? {
             return self.wipe().await;
         }
+        let schedule: Schedule = engine.store().docs.get(SCHEDULE).unwrap_or_default();
+        let is_early = schedule.next_at.is_some_and(|planned| now() < planned - NEXT_STEP);
+        // A pause can hide webhooks, so the first step after it looks for changes too.
+        if self.is_noted.take() || is_early || schedule.paused_until.is_some() {
+            engine.check_soon();
+        }
         let step = engine.step().await;
         if let Some(error) = &step.error {
             console_error!("Step stopped: {error}");
@@ -242,11 +269,12 @@ impl AccountData {
         if !self.engine.borrow().as_ref().is_some_and(|current| Arc::ptr_eq(current, &engine)) {
             return Ok(());
         }
-        self.save(&engine)?;
+        // Before the check of the limit, so that it sees the rows of this step.
+        self.save_data(&engine)?;
         let now = now();
         let mut paused_until = if let Next::At(until) = step.next { Some(until) } else { None };
         // Stop until midnight UTC, so one customer cannot use up the day of the others.
-        if is_over_limit(&engine, now) {
+        if self.is_over_limit(&engine, now) {
             paused_until = paused_until.max(Some((now / DAY + 1) * DAY + MINUTE));
         }
         let wait = if step.next == Next::Now {
@@ -257,9 +285,12 @@ impl AccountData {
             Pace::WORKER.check
         };
         let next_at = paused_until.unwrap_or(now + wait).max(now + NEXT_STEP);
-        let schedule = Schedule { has_more: step.next == Next::Now, next_at: Some(next_at), paused_until };
-        engine.store().docs.set(SCHEDULE, &schedule);
-        self.save(&engine)?;
+        engine.store().docs.change(SCHEDULE, |schedule: &mut Schedule| {
+            schedule.has_more = step.next == Next::Now;
+            schedule.next_at = Some(next_at);
+            schedule.paused_until = paused_until;
+        });
+        self.save_count(&engine)?;
         // A webhook during the step can ask for an earlier run.
         if self.state.storage().get_alarm().await?.is_none_or(|asked| asked > next_at) {
             self.state.storage().set_alarm(Duration::from_millis((next_at - now) as u64)).await?;
