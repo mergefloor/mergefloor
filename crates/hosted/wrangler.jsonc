@@ -8,11 +8,12 @@
   // The domain app.mergefloor.com is in the infrastructure repository, in cloudflare.tf.
   "assets": { "directory": "../../public", "binding": "ASSETS", "html_handling": "none", "not_found_handling": "none" },
   "durable_objects": { "bindings": [{ "name": "ACCOUNTS", "class_name": "AccountData" }] },
-  // The two old classes had other formats. Their data is deleted, and GitHub gives it again.
+  // The class Account had another format. It stays with its old data until this version is live, because Cloudflare
+  // cannot delete a class in the same deployment that moves its binding. A later migration v4 deletes it.
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["Tenant"] },
     { "tag": "v2", "deleted_classes": ["Tenant"], "new_sqlite_classes": ["Account"] },
-    { "tag": "v3", "deleted_classes": ["Account"], "new_sqlite_classes": ["AccountData"] }
+    { "tag": "v3", "new_sqlite_classes": ["AccountData"] }
   ],
   // The secrets are APP_CLIENT_SECRET, APP_PRIVATE_KEY, APP_WEBHOOK_SECRET, SESSION_SECRET and ALLOWED_ACCOUNTS.
   "vars": { "APP_ID": "6370943", "APP_SLUG": "mergefloor", "APP_CLIENT_ID": "Iv23liTklsP7OLmOcUDH" },
