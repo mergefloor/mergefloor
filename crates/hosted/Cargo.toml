@@ -20,7 +20,7 @@ cookie = { version = "0.18", features = ["key-expansion"] }
 # The cookies and the signature need random numbers from the Worker.
 getrandom = { version = "0.2", features = ["js"] }
 hex = "0.4"
-hmac = "0.12"
+hmac = "0.13"
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
 mergefloor-core = { path = "../core" }
 mergefloor-github = { path = "../github" }
