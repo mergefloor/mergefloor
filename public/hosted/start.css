@@ -1,0 +1,7 @@
+.start main { max-width: 620px; padding: 12vh 20px 40px; font-size: 17px }
+.start h1 { font-size: clamp(28px, 5vw, 40px); line-height: 1.15; margin: 24px 0 }
+.start .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 20px; margin: 0 }
+.start .button { display: inline-block; background: #256abf; color: #fff; text-decoration: none; padding: 12px 20px; border-radius: 8px; font-weight: 600 }
+.start ul { padding-left: 1.2em; color: var(--ink-2) }
+.start li { margin-bottom: 8px }
+.start form { margin: 0 0 16px }
