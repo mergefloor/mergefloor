@@ -9,5 +9,6 @@ rules:
     error: 400
 
 exclude:
-  - "pnpm-lock.yaml"
+  - "**/pnpm-lock.yaml"
   - "Cargo.lock"
+  - "public/vendor/**"

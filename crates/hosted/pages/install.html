@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Add an account to MergeFloor</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/hosted/start.css">
+  <script src="/hosted/start.js" type="module"></script>
+</head>
+<body class="start">
+  <main>
+    <p class="brand"><img src="/icon.svg" alt="" width="32" height="32"> MergeFloor</p>
+    <h1>Choose the repos that MergeFloor can read</h1>
+    <p id="problem" class="bad" role="alert" hidden></p>
+    <p>Install the app on your GitHub account or organization. GitHub then asks you which repos it can read.</p>
+    <p><a class="button" href="https://github.com/apps/mergefloor/installations/new">Install on GitHub</a></p>
+    <form method="post" action="/accounts/refresh"><button>I installed it</button></form>
+    <p class="sub">Did you install it, and still see this page? This is a private test, so your account may not be on the list yet.</p>
+    <form method="post" action="/logout"><button>Sign out</button></form>
+  </main>
+</body>
+</html>
