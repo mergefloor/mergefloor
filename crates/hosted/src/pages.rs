@@ -201,7 +201,11 @@ async fn callback(
 }
 
 #[worker::send]
-async fn logout(State(app): State<App>, jar: PrivateCookieJar) -> PageResult<(PrivateCookieJar, CookieJar, Redirect)> {
+async fn logout(
+    State(app): State<App>,
+    jar: PrivateCookieJar,
+    accounts: CookieJar,
+) -> PageResult<(PrivateCookieJar, CookieJar, Redirect)> {
     if let Some(session) = SESSION.open::<Session>(&jar) {
         for installation in &session.installations {
             // A failure does not stop the sign-out. The person must always be able to leave.
@@ -209,13 +213,16 @@ async fn logout(State(app): State<App>, jar: PrivateCookieJar) -> PageResult<(Pr
                 console_error!("Cannot forget a person: {problem:?}");
             }
         }
-        // A failure does not stop the sign-out, because the token ends by itself after 8 hours.
-        if let Err(error) = GitHub::default().end_token(&oauth_app(&app.env)?, &session.token).await {
+        // The token ends by itself after 8 hours, so a failure here does not stop the sign-out either.
+        let ended = match oauth_app(&app.env) {
+            Ok(oauth) => GitHub::default().end_token(&oauth, &session.token).await.map_err(|error| error.to_string()),
+            Err(problem) => Err(format!("{problem:?}")),
+        };
+        if let Err(error) = ended {
             console_error!("Cannot end a token: {error}");
         }
     }
-    let accounts = CookieJar::new().add(ACCOUNT.empty()).remove(ACCOUNT.empty());
-    Ok((jar.remove(SESSION.empty()), accounts, Redirect::to("/")))
+    Ok((jar.remove(SESSION.empty()), accounts.remove(ACCOUNT.empty()), Redirect::to("/")))
 }
 
 /// Reads the accounts again, after a person installed the app on one more account.
