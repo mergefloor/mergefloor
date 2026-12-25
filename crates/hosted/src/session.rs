@@ -74,13 +74,29 @@ impl CookieKind {
     }
 
     pub fn seal(&self, jar: PrivateCookieJar, data: &impl Serialize) -> Result<PrivateCookieJar> {
-        let sealed = Sealed { ends_at: now() + self.seconds * 1000, data };
-        Ok(jar.add(self.cookie(serde_json::to_string(&sealed)?)))
+        self.seal_until(jar, data, now() + self.seconds * 1000)
+    }
+
+    /// Seals with an end that the caller gives, so a new copy never lives longer than the first one.
+    pub fn seal_until(
+        &self,
+        jar: PrivateCookieJar,
+        data: &impl Serialize,
+        ends_at: Millis,
+    ) -> Result<PrivateCookieJar> {
+        let mut cookie = self.cookie(serde_json::to_string(&Sealed { ends_at, data })?);
+        cookie.set_max_age(time::Duration::milliseconds((ends_at - now()).max(0)));
+        Ok(jar.add(cookie))
     }
 
     /// None when the cookie is missing, old, or changed by someone.
     pub fn open<T: DeserializeOwned>(&self, jar: &PrivateCookieJar) -> Option<T> {
+        self.open_until(jar).map(|(data, _)| data)
+    }
+
+    /// The same as `open`, with the end of the cookie.
+    pub fn open_until<T: DeserializeOwned>(&self, jar: &PrivateCookieJar) -> Option<(T, Millis)> {
         let sealed: Sealed<T> = serde_json::from_str(jar.get(self.name)?.value()).ok()?;
-        (sealed.ends_at > now()).then_some(sealed.data)
+        (sealed.ends_at > now()).then_some((sealed.data, sealed.ends_at))
     }
 }

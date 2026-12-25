@@ -204,7 +204,10 @@ async fn callback(
 async fn logout(State(app): State<App>, jar: PrivateCookieJar) -> PageResult<(PrivateCookieJar, CookieJar, Redirect)> {
     if let Some(session) = SESSION.open::<Session>(&jar) {
         for installation in &session.installations {
-            Command::Forget { user: session.user }.run(&app.env, installation.id).await?;
+            // A failure does not stop the sign-out. The person must always be able to leave.
+            if let Err(problem) = (Command::Forget { user: session.user }).run(&app.env, installation.id).await {
+                console_error!("Cannot forget a person: {problem:?}");
+            }
         }
         // A failure does not stop the sign-out, because the token ends by itself after 8 hours.
         if let Err(error) = GitHub::default().end_token(&oauth_app(&app.env)?, &session.token).await {
@@ -218,9 +221,10 @@ async fn logout(State(app): State<App>, jar: PrivateCookieJar) -> PageResult<(Pr
 /// Reads the accounts again, after a person installed the app on one more account.
 #[worker::send]
 async fn refresh_accounts(State(app): State<App>, jar: PrivateCookieJar) -> PageResult<(PrivateCookieJar, Redirect)> {
-    let Some(session) = SESSION.open::<Session>(&jar) else { return Ok((jar, Redirect::to("/"))) };
+    let Some((session, ends_at)) = SESSION.open_until::<Session>(&jar) else { return Ok((jar, Redirect::to("/"))) };
     let installations = read_installations(&app, &session.token).await?;
-    Ok((SESSION.seal(jar, &Session { installations, ..session })?, Redirect::to("/")))
+    // The session ends with the token of GitHub, so a refresh keeps the end.
+    Ok((SESSION.seal_until(jar, &Session { installations, ..session }, ends_at)?, Redirect::to("/")))
 }
 
 #[derive(Debug, Deserialize)]
