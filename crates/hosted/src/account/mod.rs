@@ -24,10 +24,10 @@ use crate::{
     problem::{Problem, Result},
     settings::{is_allowed, signed_app},
 };
-use storage::is_over_limit;
+use storage::Uncounted;
 
 /// Many webhooks arrive together. One step reads them all, because each step writes rows.
-/// Cloudflare keeps an object without requests in memory for longer than this.
+/// When Cloudflare removes the object from memory before that, the check of all repos finds the changes later.
 const WEBHOOK_WAIT: Millis = MINUTE;
 /// The shortest time between two reads that people ask for. Each one costs points and rows for the whole account.
 const REFRESH: Millis = MINUTE;
@@ -75,7 +75,7 @@ pub struct AccountData {
     engine: RefCell<Option<Arc<Engine>>>,
     token: RefCell<Option<InstallationToken>>,
     /// Read and written rows that are not in the count of the day yet.
-    uncounted: Cell<(usize, usize)>,
+    uncounted: Cell<Uncounted>,
 }
 
 impl DurableObject for AccountData {
@@ -118,7 +118,7 @@ impl AccountData {
             Command::SetAreas { asker, areas } => {
                 self.visible_repos(&engine, &asker).await?;
                 let areas = read_areas(&areas).map_err(|e| Problem::refused(StatusCode::BAD_REQUEST, e.to_string()))?;
-                if is_over_limit(&engine, now()) {
+                if self.is_over_limit(&engine, now()) {
                     return Err(over_limit());
                 }
                 engine.set_areas(&asker.user.to_string(), &areas);
@@ -146,7 +146,7 @@ impl AccountData {
     async fn refresh(&self, engine: &Arc<Engine>, asker: &Asker) -> Result<Answer> {
         self.visible_repos(engine, asker).await?;
         let now = now();
-        if is_over_limit(engine, now) {
+        if self.is_over_limit(engine, now) {
             return Err(over_limit());
         }
         let last: Option<Millis> = engine.store().docs.get(REFRESHED);
@@ -247,10 +247,12 @@ impl AccountData {
         if !self.engine.borrow().as_ref().is_some_and(|current| Arc::ptr_eq(current, &engine)) {
             return Ok(());
         }
+        // Before the check of the limit, so that it sees the rows of this step.
+        self.save(&engine)?;
         let now = now();
         let mut paused_until = if let Next::At(until) = step.next { Some(until) } else { None };
         // Stop until midnight UTC, so one customer cannot use up the day of the others.
-        if is_over_limit(&engine, now) {
+        if self.is_over_limit(&engine, now) {
             paused_until = paused_until.max(Some((now / DAY + 1) * DAY + MINUTE));
         }
         let wait = if step.next == Next::Now {

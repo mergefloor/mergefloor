@@ -32,12 +32,30 @@ pub(super) struct Rows {
     pub(super) at: Millis,
 }
 
+/// The rows that are not in the count of the day yet.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Uncounted {
+    day: Millis,
+    read: usize,
+    written: usize,
+}
+
 impl AccountData {
+    /// The uncounted rows of today. The limit starts again each day, so older ones have no use.
+    fn uncounted(&self, now: Millis) -> Uncounted {
+        let day = now / DAY;
+        Some(self.uncounted.get()).filter(|rows| rows.day == day).unwrap_or(Uncounted { day, ..Uncounted::default() })
+    }
+
     fn execute<T: for<'a> Deserialize<'a>>(&self, sql: &str, values: Vec<SqlStorageValue>) -> Result<Vec<T>> {
         let cursor = self.state.storage().sql().exec(sql, values)?;
         let rows = cursor.to_array()?;
-        let (read, written) = self.uncounted.get();
-        self.uncounted.set((read + cursor.rows_read(), written + cursor.rows_written()));
+        let old = self.uncounted(now());
+        self.uncounted.set(Uncounted {
+            read: old.read + cursor.rows_read(),
+            written: old.written + cursor.rows_written(),
+            ..old
+        });
         Ok(rows)
     }
 
@@ -90,17 +108,18 @@ impl AccountData {
         }
         let writes = engine.store().take_writes();
         self.write(writes)?;
-        let (read, written) = self.uncounted.get();
+        let now = now();
+        let Uncounted { read, written, .. } = self.uncounted(now);
         // An object without an account, for example after a removal, stores nothing.
         if (read, written) == (0, 0) || !engine.store().docs.has(OWNER) {
             return Ok(());
         }
-        let old = rows_of(engine, now());
-        if written < COUNT_ROWS && now() - old.at < COUNT {
+        let old = rows_of(engine, now);
+        if written < COUNT_ROWS && now - old.at < COUNT {
             return Ok(());
         }
         // The write of the count is one more row.
-        let rows = Rows { read: old.read + read, written: old.written + written + 1, at: now(), ..old };
+        let rows = Rows { read: old.read + read, written: old.written + written + 1, at: now, ..old };
         let writes = {
             let mut store = engine.store();
             store.docs.set(ROWS, &rows);
@@ -117,16 +136,27 @@ impl AccountData {
             stored: usize,
         }
         self.save(engine)?;
-        let (more_read, more_written) = self.uncounted.get();
+        let uncounted = self.uncounted.get();
         let sql = "SELECT (SELECT count(*) FROM docs) + (SELECT count(*) FROM blocks) AS stored";
         let count: Vec<Count> = self.execute(sql, Vec::new())?;
-        self.uncounted.set((more_read, more_written));
-        let Rows { read, written, .. } = rows_of(engine, now());
+        self.uncounted.set(uncounted);
+        let (read, written) = self.used_today(engine, now());
         ok(&json!({
             "stored": count.first().map(|count| count.stored),
-            "read": read + more_read,
-            "written": written + more_written,
+            "read": read,
+            "written": written,
         }))
+    }
+
+    /// The read and written rows of today, with the ones that are not counted yet.
+    fn used_today(&self, engine: &Engine, now: Millis) -> (usize, usize) {
+        let (counted, uncounted) = (rows_of(engine, now), self.uncounted(now));
+        (counted.read + uncounted.read, counted.written + uncounted.written)
+    }
+
+    pub(super) fn is_over_limit(&self, engine: &Engine, now: Millis) -> bool {
+        let (read, written) = self.used_today(engine, now);
+        written >= DAILY_WRITES || read >= DAILY_READS
     }
 }
 
@@ -134,9 +164,4 @@ pub(super) fn rows_of(engine: &Engine, now: Millis) -> Rows {
     let day = now / DAY;
     let rows: Option<Rows> = engine.store().docs.get(ROWS);
     rows.filter(|rows| rows.day == day).unwrap_or(Rows { day, ..Rows::default() })
-}
-
-pub(super) fn is_over_limit(engine: &Engine, now: Millis) -> bool {
-    let rows = rows_of(engine, now);
-    rows.written >= DAILY_WRITES || rows.read >= DAILY_READS
 }
