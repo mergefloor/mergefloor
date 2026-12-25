@@ -10,3 +10,4 @@ rules:
 
 exclude:
   - "pnpm-lock.yaml"
+  - "Cargo.lock"
