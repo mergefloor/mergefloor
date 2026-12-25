@@ -1,0 +1,21 @@
+name: Tools of the hosted version
+description: Installs what the Cloudflare Worker needs to build, test and deploy
+runs:
+  using: composite
+  steps:
+    - uses: Swatinem/rust-cache@v2
+      with:
+        cache-bin: true
+    - uses: pnpm/action-setup@v6
+      with:
+        package_json_file: crates/hosted/package.json
+    - uses: actions/setup-node@v7
+      with:
+        node-version: 22
+        cache: pnpm
+        cache-dependency-path: crates/hosted/pnpm-lock.yaml
+    - run: pnpm install --frozen-lockfile
+      working-directory: crates/hosted
+      shell: bash
+    - run: command -v worker-build || cargo install worker-build --version 0.9.0 --locked
+      shell: bash

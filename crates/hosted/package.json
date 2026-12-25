@@ -1,0 +1,19 @@
+{
+  "name": "mergefloor-hosted",
+  "private": true,
+  "description": "The tools that test and deploy the Cloudflare Worker",
+  "license": "FSL-1.1-ALv2",
+  "type": "module",
+  "packageManager": "pnpm@10.15.0",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "deploy": "./deploy.sh",
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "miniflare": "5.20261217.1",
+    "wrangler": "^4.177.0"
+  }
+}
