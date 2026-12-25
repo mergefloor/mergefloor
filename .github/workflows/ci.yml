@@ -33,7 +33,7 @@ jobs:
       - run: cargo clippy --locked --workspace --exclude mergefloor-hosted --all-targets -- -D warnings
       - run: cargo clippy --locked --package mergefloor-hosted --target wasm32-unknown-unknown -- -D warnings
       - run: cargo test --locked --workspace --exclude mergefloor-hosted
-      - run: cargo build --locked --target wasm32-unknown-unknown
+      - run: cargo build --locked --workspace --exclude mergefloor --target wasm32-unknown-unknown
   secrets:
     runs-on: ubuntu-latest
     timeout-minutes: 5
