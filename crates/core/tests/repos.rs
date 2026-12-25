@@ -1,15 +1,12 @@
-use mergefloor_core::repos::{Area, AreaFinder, RepoFilter, TrackedRepo, read_areas, with_topic_areas};
-use serde_json::json;
+mod common;
 
-fn repo(name: &str, topics: &[&str]) -> TrackedRepo {
-    TrackedRepo {
-        name: name.into(),
-        watermark: None,
-        synced_at: None,
-        error: None,
-        topics: topics.iter().map(|t| (*t).into()).collect(),
-    }
-}
+use common::{answer_for, merged_pr, open_pr, repo};
+use mergefloor_core::{
+    dashboard::DashboardData,
+    path::read_path,
+    repos::{Area, AreaFinder, RepoFilter, read_areas, with_topic_areas},
+};
+use serde_json::json;
 
 fn areas() -> Vec<Area> {
     read_areas(&json!([
@@ -85,4 +82,33 @@ fn a_focus_topic_makes_an_area_and_wins_over_all_rules() {
     let finder = AreaFinder::new(&all, &repos.each_ref());
     let found: Vec<_> = repos.iter().map(|r| finder.area_of(&r.name)).collect();
     assert_eq!(found, ["Coding", "Social media", "Coding", "Tools", "Tools"]);
+}
+
+#[test]
+fn a_pr_that_opens_and_merges_in_the_period_counts_once_and_shares_add_up() {
+    let repos = ["fl/web", "fl/landing", "me/tool-x"].map(|name| repo(name, &[]));
+    let prs = [
+        merged_pr("fl/web", 1, 1, 2),
+        open_pr("fl/web", 2, 2),
+        open_pr("fl/landing", 3, 1),
+        merged_pr("me/tool-x", 4, 2, 960),
+        open_pr("me/tool-x", 5, 30),
+        open_pr("me/tool-x", 6, 960),
+    ];
+    let data = DashboardData {
+        repos: repos.iter().collect(),
+        areas: areas(),
+        prs: prs.iter().collect(),
+        ..DashboardData::default()
+    };
+    let answer = answer_for("24h", "", &data);
+    let read = |path: &str| read_path(&answer, path).unwrap();
+    let rows: Vec<_> = read("focus.rows").as_array().unwrap().iter().map(|row| &row["name"]).collect();
+    assert_eq!(rows, ["Coding", "Factory", "Docs"]);
+    assert_eq!(read("focus.total"), 4);
+    assert_eq!(read("focus.rows[Coding].share"), 0.5);
+    assert_eq!(read("focus.rows[Factory].worked"), 1);
+    assert_eq!(read("focus.rows[Factory].shareBefore"), 1.0);
+    assert_eq!(read("focus.rows[Factory].open"), 2);
+    assert_eq!(read("focus.rows[Coding].top"), &json!([{ "name": "fl/web", "worked": 2 }]));
 }

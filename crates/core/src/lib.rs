@@ -11,6 +11,7 @@ pub mod quota;
 pub mod repos;
 pub mod span;
 pub mod stats;
+pub mod store;
 
 /// A time or a length of time, in milliseconds.
 pub type Millis = i64;
