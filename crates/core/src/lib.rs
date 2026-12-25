@@ -4,7 +4,10 @@
 //! the Cloudflare Worker give the same answers.
 
 pub mod error;
+pub mod path;
+pub mod quota;
 pub mod span;
+pub mod stats;
 
 /// A time or a length of time, in milliseconds.
 pub type Millis = i64;
