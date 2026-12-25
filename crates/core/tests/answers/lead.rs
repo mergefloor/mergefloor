@@ -1,6 +1,4 @@
-mod common;
-
-use common::{answer_for, merged_pr, repo};
+use crate::common::{answer_for, merged_pr, repo};
 use mergefloor_core::{
     dashboard::DashboardData,
     pull_request::{IssueLink, TrackedPullRequest},

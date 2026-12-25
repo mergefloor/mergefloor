@@ -1,6 +1,4 @@
-mod common;
-
-use common::{NOW, answer, open_pr};
+use crate::common::{NOW, answer, open_pr};
 use mergefloor_core::{
     pull_request::{PullRequest, Station},
     span::HOUR,
