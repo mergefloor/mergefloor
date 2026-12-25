@@ -27,7 +27,8 @@ use crate::{
 use storage::is_over_limit;
 
 /// Many webhooks arrive together. One step reads them all, because each step writes rows.
-const WEBHOOK_WAIT: Millis = 20_000;
+/// Cloudflare keeps an object without requests in memory for longer than this.
+const WEBHOOK_WAIT: Millis = MINUTE;
 /// The shortest time between two reads that people ask for. Each one costs points and rows for the whole account.
 const REFRESH: Millis = MINUTE;
 const NEXT_STEP: Millis = 1000;
@@ -178,7 +179,11 @@ impl AccountData {
             }
         }
         engine.note_change(change.repo.as_deref());
-        self.save(engine)?;
+        // A busy account gets hundreds of webhooks each hour, so the notes stay in memory until the next step.
+        // When the object stops before that, the next check of all repos finds the changes.
+        if change.repos {
+            self.save(engine)?;
+        }
         self.wake(engine).await
     }
 
@@ -242,7 +247,6 @@ impl AccountData {
         if !self.engine.borrow().as_ref().is_some_and(|current| Arc::ptr_eq(current, &engine)) {
             return Ok(());
         }
-        self.save(&engine)?;
         let now = now();
         let mut paused_until = if let Next::At(until) = step.next { Some(until) } else { None };
         // Stop until midnight UTC, so one customer cannot use up the day of the others.

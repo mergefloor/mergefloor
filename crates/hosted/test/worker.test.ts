@@ -112,7 +112,7 @@ test('a large account needs few rows, for the first read and for each webhook', 
   const change = { installation: { id: 2 }, repository: { full_name: 'globex/large', owner: { login: 'globex' } } }
   for (let i = 0; i < 50; i++) await webhook(service, 'check_suite', change)
   const later = await rows(service, 2)
-  assert.ok(later.written - first.written < 15, `50 webhooks wrote ${later.written - first.written} rows`)
+  assert.ok(later.written - first.written < 5, `50 webhooks wrote ${later.written - first.written} rows`)
   assert.ok(later.read - first.read < 50, `50 webhooks read ${later.read - first.read} rows`)
 })
 

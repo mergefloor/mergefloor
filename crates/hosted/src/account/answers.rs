@@ -14,7 +14,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use url::Url;
 
-use super::{ACCESS_KEYS, AccountData, Answer, OWNER, Owner, SCHEDULE, Schedule, denied, ok, storage::rows_of};
+use super::{
+    ACCESS_KEYS, AccountData, Answer, OWNER, Owner, SCHEDULE, Schedule, denied, ok,
+    storage::{COUNT, rows_of},
+};
 use crate::{
     command::Asker,
     problem::{Problem, Result},
@@ -23,8 +26,6 @@ use crate::{
 /// How long the app remembers which repos a person can see.
 /// A person who loses access keeps it for this time at most.
 const ACCESS: Millis = 10 * MINUTE;
-/// The rows that a sleeping object reads when it wakes up go into the count of the day this often.
-const COUNT: Millis = 10 * MINUTE;
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Access {

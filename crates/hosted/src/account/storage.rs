@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use mergefloor_core::{
     Millis,
-    span::DAY,
+    span::{DAY, MINUTE},
     store::{SCHEMA, Store, Write},
 };
 use mergefloor_github::{Engine, GitHub, Pace, now};
@@ -19,6 +19,9 @@ use crate::problem::Result;
 const DAILY_WRITES: usize = 15_000;
 const DAILY_READS: usize = 500_000;
 const ROWS: &str = "rows";
+/// The count of the day is a row too, so it waits for this many new rows, or for this time.
+const COUNT_ROWS: usize = 50;
+pub(super) const COUNT: Millis = 10 * MINUTE;
 
 /// The rows that this account used on one day.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
@@ -87,13 +90,16 @@ impl AccountData {
         }
         let writes = engine.store().take_writes();
         self.write(writes)?;
-        let (read, written) = self.uncounted.take();
+        let (read, written) = self.uncounted.get();
         // An object without an account, for example after a removal, stores nothing.
         if (read, written) == (0, 0) || !engine.store().docs.has(OWNER) {
             return Ok(());
         }
-        // The write of the count is one more row.
         let old = rows_of(engine, now());
+        if written < COUNT_ROWS && now() - old.at < COUNT {
+            return Ok(());
+        }
+        // The write of the count is one more row.
         let rows = Rows { read: old.read + read, written: old.written + written + 1, at: now(), ..old };
         let writes = {
             let mut store = engine.store();
@@ -111,11 +117,16 @@ impl AccountData {
             stored: usize,
         }
         self.save(engine)?;
+        let (more_read, more_written) = self.uncounted.get();
         let sql = "SELECT (SELECT count(*) FROM docs) + (SELECT count(*) FROM blocks) AS stored";
         let count: Vec<Count> = self.execute(sql, Vec::new())?;
-        self.uncounted.take();
+        self.uncounted.set((more_read, more_written));
         let Rows { read, written, .. } = rows_of(engine, now());
-        ok(&json!({ "stored": count.first().map(|count| count.stored), "read": read, "written": written }))
+        ok(&json!({
+            "stored": count.first().map(|count| count.stored),
+            "read": read + more_read,
+            "written": written + more_written,
+        }))
     }
 }
 
