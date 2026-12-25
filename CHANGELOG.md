@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.0
+
+- The server is now one Rust binary. The page, its numbers and its settings stay the same. The first start takes over the data of the older version.
+- `mergefloor --demo` replaces `pnpm demo`.
+- The hosted version for app.mergefloor.com is a Cloudflare Worker with the same core. It has a sign-in with GitHub, and separate data for each account.
+
 ## 0.10.4
 
 - CI scans the full Git history for secrets. Dependabot updates the dependencies once a week. The repository has `SECURITY.md`, `CONTRIBUTING.md` and this changelog.

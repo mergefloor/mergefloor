@@ -104,9 +104,10 @@ The two meters at the top show what is left for all your tools. GitHub counts Gr
 
 ## Demo
 
+You need [Rust](https://rustup.rs). The demo has invented data, and needs no token.
+
 ```sh
-pnpm install
-pnpm demo         # http://localhost:4880, with invented data and no token
+cargo run --release -- --demo --port 4880   # http://localhost:4880
 ```
 
 ## Run
@@ -134,15 +135,13 @@ docker run -d --name mergefloor --restart unless-stopped \
 
 Then open http://localhost:4870 and click **Choose repos**.
 
-### With Node
+### With Rust
 
-You need Node 22.18 or newer, pnpm, and a `gh` login or `GITHUB_TOKEN`.
+You need [Rust](https://rustup.rs), and a `gh` login or `GITHUB_TOKEN`. The page and the database engine are in one binary.
 
 ```sh
-pnpm install
-pnpm start        # http://localhost:4870
-pnpm test
-pnpm typecheck
+cargo run --release        # http://localhost:4870
+cargo test --workspace --exclude mergefloor-hosted
 ```
 
 ### As a service on a Mac
@@ -151,7 +150,7 @@ pnpm typecheck
 scripts/install-launchd.sh
 ```
 
-The script starts the server at login and restarts it after a crash. To update, run `git pull`, then run the script again.
+The script builds the binary, starts the server at login and restarts it after a crash. To update, run `git pull`, then run the script again.
 The log is `~/Library/Logs/mergefloor.log`.
 
 ## Security
@@ -161,7 +160,9 @@ Do not open the port to a network. For access from other devices, use a proxy wi
 
 ## How it works
 
-- The server reads PRs from the GitHub GraphQL API and keeps them in SQLite. It pushes a message to the page when data changes.
+- The server is written in Rust. It reads PRs from the GitHub GraphQL API and keeps them in SQLite. It pushes a message to the page when data changes.
+- `crates/core` has the calculations and the store, `crates/github` reads GitHub, `crates/server` is the binary, and `crates/hosted` is the Cloudflare Worker of app.mergefloor.com.
+- The first start after version 0.10 takes over the data of the older version. The old tables stay in the file.
 - The first sync gets two years of PRs and all open PRs. Later syncs check 100 repos per request, and read only the repos and PRs that changed.
 - The GitHub token stays in the server. The browser never gets it.
 

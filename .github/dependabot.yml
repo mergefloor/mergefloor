@@ -1,7 +1,12 @@
 version: 2
 updates:
-  - package-ecosystem: npm
+  - package-ecosystem: cargo
     directory: /
+    schedule: { interval: weekly }
+    groups:
+      all: { patterns: ['*'], update-types: [minor, patch] }
+  - package-ecosystem: npm
+    directory: /crates/hosted
     schedule: { interval: weekly }
     groups:
       all: { patterns: ['*'], update-types: [minor, patch] }
@@ -16,11 +21,3 @@ updates:
   - package-ecosystem: docker
     directory: /
     schedule: { interval: weekly }
-    ignore:
-      - dependency-name: node
-        update-types: ['version-update:semver-major']
-  - package-ecosystem: cargo
-    directory: /
-    schedule: { interval: weekly }
-    groups:
-      all: { patterns: ['*'], update-types: [minor, patch] }

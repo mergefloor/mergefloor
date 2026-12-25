@@ -1,14 +1,15 @@
-FROM node:22-alpine
+FROM rust:1.100-slim-bookworm AS build
 WORKDIR /app
-RUN npm install --global pnpm@10.15.0
-COPY package.json pnpm-lock.yaml ./
-RUN pnpm install --frozen-lockfile --prod
-COPY src ./src
-COPY public ./public
-COPY LICENSE.md ./
-RUN mkdir /data && chown node /data
-USER node
+COPY . .
+RUN cargo build --release --locked --package mergefloor && mkdir /data
+
+FROM gcr.io/distroless/cc-debian12
+COPY --from=build /app/target/release/mergefloor /usr/local/bin/mergefloor
+COPY --from=build /app/LICENSE.md /
+# The user of the older images also had the number 1000, so an old volume still works.
+COPY --from=build --chown=1000:1000 /data /data
+USER 1000:1000
 ENV HOST=0.0.0.0 DB_PATH=/data/mergefloor.db
 VOLUME /data
 EXPOSE 4870
-CMD ["node", "--disable-warning=ExperimentalWarning", "src/server.ts"]
+ENTRYPOINT ["/usr/local/bin/mergefloor"]
