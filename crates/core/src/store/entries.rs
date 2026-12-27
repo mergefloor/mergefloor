@@ -206,6 +206,10 @@ impl Entries {
             else {
                 continue;
             };
+            // A list read can close the pull request while the inspection runs.
+            if entry.tracked.pr.closed_at.is_some() {
+                continue;
+            }
             let mut old = entry.tracked.pr.clone();
             let pr = &mut entry.tracked.pr;
             pr.is_draft = new.is_draft;
