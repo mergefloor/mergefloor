@@ -4,6 +4,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use slug::slugify;
 
 use crate::error::AreaError;
 
@@ -84,17 +85,9 @@ fn read_patterns(area: &str, text: &str) -> Result<String, AreaError> {
     }
 }
 
-/// `Docs and site` and the topic `docs-and-site` are the same area.
-fn slug(name: &str) -> String {
-    let mut slug = String::new();
-    for c in name.to_lowercase().chars() {
-        if c.is_ascii_alphanumeric() {
-            slug.push(c);
-        } else if !slug.ends_with('-') {
-            slug.push('-');
-        }
-    }
-    slug
+/// The part of a `focus-` topic that names the area. `Docs and site` and `focus-docs-and-site` are the same area.
+fn focus_slug(topic: &str) -> Option<String> {
+    topic.strip_prefix(FOCUS_TOPIC).map(slugify).filter(|slug| !slug.is_empty())
 }
 
 fn title(topic: &str) -> String {
@@ -106,16 +99,16 @@ fn title(topic: &str) -> String {
 /// Adds the areas that only GitHub topics name. They take the free colors in the order of their names.
 #[must_use]
 pub fn with_topic_areas(areas: &[Area], repos: &[&TrackedRepo]) -> Vec<Area> {
-    let known: HashSet<_> = areas.iter().map(|a| slug(&a.name)).chain([slug(OTHER)]).collect();
+    let known: HashSet<_> = areas.iter().map(|a| slugify(&a.name)).chain([slugify(OTHER)]).collect();
     let found: BTreeSet<_> = repos
         .iter()
         .flat_map(|r| &r.topics)
-        .filter_map(|t| t.strip_prefix(FOCUS_TOPIC))
-        .filter(|t| !t.is_empty() && !known.contains(*t))
+        .filter_map(|t| focus_slug(t))
+        .filter(|slug| !known.contains(slug))
         .collect();
     let free = (0..MAX_AREAS).filter(|slot| !areas.iter().any(|a| a.slot == *slot));
     let extra =
-        found.into_iter().zip(free).map(|(topic, slot)| Area { name: title(topic), patterns: String::new(), slot });
+        found.into_iter().zip(free).map(|(topic, slot)| Area { name: title(&topic), patterns: String::new(), slot });
     areas.iter().cloned().chain(extra).collect()
 }
 
@@ -164,7 +157,7 @@ impl<'a> AreaFinder<'a> {
         rules.sort_by_key(|(_, rule)| std::cmp::Reverse(rule.exactness()));
         Self {
             topics: repos.iter().map(|r| (r.name.as_str(), r.topics.as_slice())).collect(),
-            by_slug: areas.iter().map(|a| (slug(&a.name), a.name.as_str())).collect(),
+            by_slug: areas.iter().map(|a| (slugify(&a.name), a.name.as_str())).collect(),
             rules,
         }
     }
@@ -172,10 +165,9 @@ impl<'a> AreaFinder<'a> {
     #[must_use]
     pub fn area_of(&self, repo: &str) -> &'a str {
         let topics = self.topics.get(repo).copied().unwrap_or_default();
-        let focus =
-            topics.iter().filter(|t| t.strip_prefix(FOCUS_TOPIC).is_some_and(|t| self.by_slug.contains_key(t))).min();
-        if let Some(topic) = focus {
-            return self.by_slug[&topic[FOCUS_TOPIC.len()..]];
+        let focus = topics.iter().filter_map(|t| Some((t, *self.by_slug.get(&focus_slug(t)?)?))).min();
+        if let Some((_, area)) = focus {
+            return area;
         }
         let matches = |rule: &Rule| match rule {
             Rule::Topic(topic) => topics.iter().any(|t| t == topic),
