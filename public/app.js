@@ -1,5 +1,5 @@
 import { $, DAY, HOUR, STATIONS, api, duration, el, isHosted } from './common.js'
-import { openLimits, renderAlarms, saveLimits } from './limits.js'
+import { openLimits, renderAlarms, renderNotices, saveLimits } from './limits.js'
 
 const REFRESH_MS = 60_000
 const REPO_ROWS = 25
@@ -108,6 +108,7 @@ function render() {
   renderPrs()
   renderHeadingInfo()
   renderAlarms(data)
+  renderNotices(data)
   showLinked()
 }
 

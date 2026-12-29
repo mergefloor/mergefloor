@@ -10,7 +10,7 @@ publish.workspace = true
 
 [dependencies]
 anyhow = "1"
-axum = { workspace = true, features = ["http1", "query", "tokio"] }
+axum = { workspace = true, features = ["http1", "matched-path", "query", "tokio"] }
 clap = { version = "4", features = ["derive", "env"] }
 futures-util.workspace = true
 gethostname = "1"

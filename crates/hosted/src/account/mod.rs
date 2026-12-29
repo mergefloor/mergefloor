@@ -12,9 +12,9 @@ use std::{
 use axum::http::StatusCode;
 use mergefloor_core::{
     Millis,
-    limits::read_limits,
     repos::read_areas,
     span::{DAY, MINUTE},
+    store::limits::read_limits,
 };
 use mergefloor_github::{Engine, Error, GitHub, InstallationToken, Next, Pace, now};
 use serde::{Deserialize, Serialize};
@@ -150,7 +150,7 @@ impl AccountData {
                 if self.is_over_limit(&engine, now()) {
                     return Err(over_limit());
                 }
-                engine.set_limits(&asker.user.to_string(), &limits);
+                engine.store().set_limits(&asker.user.to_string(), &limits);
                 self.save(&engine)?;
                 ok(&limits)
             }

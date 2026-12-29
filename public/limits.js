@@ -7,7 +7,7 @@ const metric = (label, path, isTime, place = path) => ({ label, path, isTime, pl
 const stations = Object.entries(STATIONS).filter(([key]) => key !== 'unknown')
 const atStations = (suffix, value, isTime) => stations.map(([key, { label }]) => metric(label + suffix, `factory.stations.${key}.${value}`, isTime, `factory.stations.${key}`))
 
-/** The server accepts the same paths, in crates/core/src/limits.rs. */
+/** The server accepts the same paths, in crates/core/src/store/limits.rs. */
 const GROUPS = {
   'All repos': [
     metric('Open PRs', 'total.open'),
@@ -34,6 +34,12 @@ const TURN_MS = 1200
 const siren = () => el('span', { className: 'siren', 'aria-hidden': 'true', style: `--turn:-${Math.round(performance.now() % TURN_MS)}ms` })
 
 const boxesOf = (place) => [...document.querySelectorAll(`.copy[data-path="${place}"]`)].map((copy) => copy.closest('.tile, .station-box')).filter(Boolean)
+
+/** Tells which saved values the server cannot read. Each answer has a new code, so the first text stays. */
+export function renderNotices({ notices }) {
+  const box = $('notices')
+  if (box.children.length !== notices.length) box.replaceChildren(...notices.map((textContent) => el('p', { textContent })))
+}
 
 /** Puts a siren on each tile and station over its max, and lists all of them at the top. */
 export function renderAlarms(data) {

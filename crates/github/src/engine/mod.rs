@@ -8,7 +8,6 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use mergefloor_core::{
     Millis,
-    limits::Limits,
     quota::{Quotas, Way},
     repos::Area,
     span::{HISTORY, HOUR, MINUTE},
@@ -167,11 +166,6 @@ impl Engine {
     /// The areas of a person. `owner` is empty on a server for one person.
     pub fn set_areas(&self, owner: &str, areas: &[Area]) {
         self.store().set_areas(owner, areas);
-    }
-
-    /// The highest values that a person accepts. `owner` is empty on a server for one person.
-    pub fn set_limits(&self, owner: &str, limits: &Limits) {
-        self.store().set_limits(owner, limits);
     }
 
     /// Reads the quotas, and saves a sample for the graph when it is time.
