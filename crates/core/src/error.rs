@@ -44,7 +44,7 @@ pub enum AreaError {
 /// Why the limits of a person are not valid.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum LimitError {
-    #[error("Send an object with a path and a number for each max value")]
+    #[error("The request has no object with max values. Send an object with a path and a number for each max value")]
     NoMap,
     #[error("{0} cannot have a max value")]
     UnknownPath(String),
