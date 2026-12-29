@@ -93,6 +93,7 @@ pub(super) fn dashboard(
         // A pull request can close an issue of a repo that this person cannot see.
         data.issue_links.retain(|link| repo_of_issue(&link.url).is_some_and(|repo| visible.contains(&repo)));
         data.areas = store.areas(&asker.user.to_string());
+        data.limits = store.limits(&asker.user.to_string());
         data.quota_samples = store.quota_samples(request.samples_since(now), now);
         let answer = build_dashboard(&data, &request, now);
         if query.path.is_none() {

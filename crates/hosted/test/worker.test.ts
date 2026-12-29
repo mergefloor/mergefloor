@@ -74,6 +74,14 @@ test('areas belong to one person', async () => {
   assert.doesNotMatch((await bob.dashboard()).text, /Plans/)
 })
 
+test('limits belong to one person', async () => {
+  const [ada, bob] = [await signedIn('ada'), await signedIn('bob')]
+  const put = await ada.go('/api/limits', { method: 'PUT', body: JSON.stringify({ 'total.open': 1 }), headers: { 'content-type': 'application/json' } })
+  assert.equal(put.status, 200)
+  assert.deepEqual(JSON.parse((await ada.dashboard()).text).limits, { 'total.open': 1 })
+  assert.deepEqual(JSON.parse((await bob.dashboard()).text).limits, {})
+})
+
 test('one customer never gets the data of another, also with the id of the other account', async () => {
   const gil = await signedIn('gil')
   const { text } = await until(() => gil.dashboard(), loaded(1))

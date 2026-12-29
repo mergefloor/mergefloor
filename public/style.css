@@ -214,3 +214,33 @@ h2 .copy { margin-left: 4px }
 #toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); margin: 0; padding: 10px 16px; border-radius: 9px; background: var(--ink); color: var(--page); max-width: calc(100vw - 32px); visibility: hidden; z-index: 5 }
 #toast.shown { visibility: visible }
 .found { outline: 3px solid var(--s1); outline-offset: 3px; border-radius: 8px }
+
+/* A silent factory siren. Its light turns over the red plate around it, at fewer than 3 flashes per second. */
+#alarms, .alarm { overflow: hidden; align-items: center; background: #a11616; color: #fff; font-weight: 600 }
+#alarms:not([hidden]) { position: sticky; top: 8px; z-index: 4; display: flex; flex-wrap: wrap; gap: 8px 12px; padding: 12px 16px; margin-bottom: 14px; border-radius: 12px; box-shadow: 0 0 22px rgb(224 32 32 / .6) }
+#alarms strong { font-size: 18px }
+/* The list scrolls, so many alarms do not cover a small screen. */
+#alarms div { flex: 1 1 260px; display: flex; flex-wrap: wrap; gap: 8px; max-height: 22vh; overflow: auto; padding: 3px }
+@media (max-width: 640px) { #alarms div { flex-wrap: nowrap } #alarms button { flex: none } }
+#alarms button { background: rgb(60 0 0 / .55); border-color: rgb(255 255 255 / .4); color: #fff; font-weight: 500 }
+#alarms button:focus-visible { outline-color: #fff }
+#alarms > :not(.siren), .alarm > :not(.siren) { position: relative }
+.alarm { position: relative; display: flex; gap: 8px; align-self: stretch; margin-top: 8px; padding: 5px 8px; border-radius: 6px; font-size: 12.5px }
+.siren { position: relative; flex: none; width: 18px; height: 18px }
+#alarms .siren { width: 34px; height: 34px }
+.siren::before { content: ''; position: absolute; left: 50%; top: 50%; width: 3000px; height: 3000px; margin: -1500px; pointer-events: none;
+  background: conic-gradient(transparent 12%, rgb(255 80 60 / .55) 25%, transparent 38% 62%, rgb(255 80 60 / .55) 75%, transparent 88%); animation: siren 1.2s linear var(--turn) infinite }
+.siren::after { content: ''; position: relative; display: block; height: 100%; border-radius: 50% 50% 3px 3px;
+  background: linear-gradient(transparent 76%, #1d1d1d 76%), radial-gradient(circle at 50% 45%, #fff 12%, #ff8a75 26%, #f21d1d 62%); box-shadow: 0 0 10px #ff4a3a }
+@keyframes siren { to { transform: rotate(1turn) } }
+.tile.over, .station.over { border-color: #e02020; box-shadow: 0 0 0 2px #e02020, 0 0 16px rgb(224 32 32 / .55) }
+@media (prefers-reduced-motion: reduce) { .siren::before { animation: none } }
+
+#limits { height: fit-content; max-height: 85vh; width: min(760px, calc(100vw - 32px)) }
+#limits p { margin: 0 0 8px }
+#limits-form { overflow-y: auto }
+#limits-rows { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 12px; margin-bottom: 12px }
+#limits fieldset { border: 1px solid var(--border); border-radius: 8px; margin: 0; min-width: 0 }
+#limits legend { font-weight: 600 }
+#limits label { display: grid; grid-template-columns: minmax(0, 1fr) 108px 36px; gap: 8px; align-items: center; padding: 4px 0 }
+#limits input { width: 100% }
