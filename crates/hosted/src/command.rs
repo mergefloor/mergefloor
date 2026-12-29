@@ -39,6 +39,10 @@ pub enum Command {
         asker: Asker,
         areas: Value,
     },
+    SetLimits {
+        asker: Asker,
+        limits: Value,
+    },
     /// Reads the repo list and all changes now.
     Refresh {
         asker: Asker,

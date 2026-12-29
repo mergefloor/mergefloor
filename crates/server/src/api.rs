@@ -13,6 +13,7 @@ use axum::{
 use futures_util::{Stream, StreamExt, stream};
 use mergefloor_core::{
     dashboard::{self, build_dashboard},
+    limits::read_limits,
     path::read_path,
     repos::{RepoFilter, is_pattern, is_trackable, read_areas},
 };
@@ -66,6 +67,7 @@ pub fn router(runner: Arc<Runner>, hosts: Vec<String>) -> Router {
         .route("/api/repos", post(add_repo))
         .route("/api/repos/{owner}/{name}", delete(remove_repo))
         .route("/api/areas", put(set_areas))
+        .route("/api/limits", put(set_limits))
         .route("/api/sync", post(sync))
         .fallback(get(page::file))
         .with_state(runner)
@@ -91,6 +93,7 @@ async fn dashboard(State(runner): App, Query(query): Query<dashboard::Query>) ->
         let mut data = store.read(request.prs_since(), |_| true);
         data.patterns = patterns;
         data.areas = store.areas("");
+        data.limits = store.limits("");
         data.quota_samples = store.quota_samples(request.samples_since(now), now);
         serde_json::to_value(build_dashboard(&data, &request, now)).map_err(anyhow::Error::from)?
     };
@@ -174,6 +177,13 @@ async fn set_areas(State(runner): App, body: Option<Json<Value>>) -> Answer<Resp
     Ok(Json(areas).into_response())
 }
 
+async fn set_limits(State(runner): App, body: Option<Json<Value>>) -> Answer<Response> {
+    let limits = read_limits(&body.map(|Json(body)| body).unwrap_or_default()).map_err(|error| bad_request(&error))?;
+    runner.engine.set_limits("", &limits);
+    runner.save()?;
+    Ok(Json(limits).into_response())
+}
+
 async fn sync(State(runner): App) -> StatusCode {
     runner.engine.forget_repo_list();
     runner.sync();
@@ -247,6 +257,14 @@ mod tests {
         let areas = json!([{ "name": "Site", "patterns": "acme/web" }]);
         assert_eq!(write(&app, "PUT", "/api/areas", areas).await.0, StatusCode::OK);
         assert_eq!(read(&app, "/api/dashboard?path=areas[Site].slot").await.1["value"], 0);
+    }
+
+    #[tokio::test]
+    async fn keeps_the_limits() {
+        let app = app();
+        assert_eq!(write(&app, "PUT", "/api/limits", json!({ "total.open": -1 })).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(write(&app, "PUT", "/api/limits", json!({ "total.open": 5 })).await.0, StatusCode::OK);
+        assert_eq!(read(&app, "/api/dashboard").await.1["limits"], json!({ "total.open": 5.0 }));
     }
 
     #[tokio::test]

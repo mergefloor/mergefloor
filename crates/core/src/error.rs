@@ -40,3 +40,14 @@ pub enum AreaError {
     #[error("{area}: use owner/repo, owner/name-* or topic:name, not {pattern}")]
     WrongPattern { area: String, pattern: String },
 }
+
+/// Why the limits of a person are not valid.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum LimitError {
+    #[error("Send an object with a path and a number for each max value")]
+    NoMap,
+    #[error("{0} cannot have a max value")]
+    UnknownPath(String),
+    #[error("The max value of {0} must be a number of 0 or more")]
+    NoNumber(String),
+}

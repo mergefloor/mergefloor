@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Millis,
     dashboard::DashboardData,
+    limits::Limits,
     quota::{QUOTA_HISTORY, QuotaSample, Quotas},
     repos::{Area, TrackedRepo},
     span::DAY,
@@ -219,5 +220,15 @@ impl Store {
 
     pub fn set_areas(&mut self, owner: &str, areas: &[Area]) {
         self.docs.set(&format!("areas:{owner}"), &areas);
+    }
+
+    /// The highest values that a person accepts. `owner` is the same as for the areas.
+    #[must_use]
+    pub fn limits(&self, owner: &str) -> Limits {
+        self.docs.get(&format!("limits:{owner}")).unwrap_or_default()
+    }
+
+    pub fn set_limits(&mut self, owner: &str, limits: &Limits) {
+        self.docs.set(&format!("limits:{owner}"), limits);
     }
 }
