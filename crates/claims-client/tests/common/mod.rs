@@ -3,16 +3,20 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::Response;
+use mergefloor_claims_client::error::Reason;
 use mergefloor_claims_client::gate::{Claims, Unavailable, Verdict};
 use mergefloor_claims_client::proxy::{self, Proxy};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    sync::RwLock,
+};
 
 pub const TOKEN: &str = "mfc_test";
 /// The branch that the fake service locks. Other branches pass without a token.
@@ -37,7 +41,7 @@ impl Claims for Locked {
     async fn check(&self, _: &str, refs: &[String], token: Option<&str>) -> Result<Verdict, Unavailable> {
         self.checks.lock().unwrap().push((refs.to_vec(), token.map(str::to_owned)));
         if refs.iter().any(|r| r == LOCKED) && token != Some(TOKEN) {
-            return Ok(Verdict::Refused("claimed by another session".to_owned()));
+            return Ok(Verdict::Refused(Reason::Service("claimed by another session".to_owned())));
         }
         Ok(Verdict::Allowed)
     }
@@ -290,19 +294,13 @@ pub struct Fake {
     pub seen: Arc<Mutex<Checked>>,
 }
 
-impl Fake {
-    pub fn checks(&self) -> Checked {
-        self.seen.lock().unwrap().clone()
-    }
-}
-
 impl Claims for Fake {
     async fn check(&self, repo: &str, refs: &[String], token: Option<&str>) -> Result<Verdict, Unavailable> {
         self.seen.lock().unwrap().push((repo.into(), refs.to_vec(), token.map(String::from)));
         if let Some(cause) = self.cause {
             return Err(cause);
         }
-        Ok(self.refuse.clone().map_or(Verdict::Allowed, Verdict::Refused))
+        Ok(self.refuse.clone().map_or(Verdict::Allowed, |reason| Verdict::Refused(Reason::Service(reason))))
     }
 
     async fn enabled(&self) -> Result<Vec<String>, Unavailable> {
@@ -310,8 +308,8 @@ impl Claims for Fake {
     }
 }
 
-/// Every request the upstream got: the method, the path with its query, and the headers.
-pub type Upstream = Arc<Mutex<Vec<(String, HeaderMap)>>>;
+/// Every request the upstream got: the method, the path with its query, the headers and the body.
+pub type Upstream = Arc<Mutex<Vec<(String, HeaderMap, Vec<u8>)>>>;
 
 /// A counting upstream. It answers 200 to every request.
 pub async fn upstream() -> (String, Upstream) {
@@ -321,9 +319,9 @@ pub async fn upstream() -> (String, Upstream) {
         let state = state.clone();
         async move {
             let (parts, body) = request.into_parts();
-            let _ = to_bytes(body, usize::MAX).await;
+            let bytes = to_bytes(body, usize::MAX).await.unwrap_or_default().to_vec();
             let path = parts.uri.path_and_query().map_or("", |p| p.as_str());
-            state.lock().unwrap().push((format!("{} {path}", parts.method), parts.headers));
+            state.lock().unwrap().push((format!("{} {path}", parts.method), parts.headers, bytes));
             "forwarded"
         }
     });

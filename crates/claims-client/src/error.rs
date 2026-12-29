@@ -3,37 +3,62 @@
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
+/// Why a push is refused, or why the proxy cannot decide. Each text says what happened and what to do.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Reason {
+    #[error("MergeFloor Claims does not answer, so this push was stopped. Try again in a minute.")]
+    Down,
+    #[error(
+        "MergeFloor Claims does not answer, so this push was stopped. Try again in a minute. It is not known yet if this repo uses pull request claims."
+    )]
+    DownUnknown,
+    #[error("The login key is missing or was refused. Run `mergefloor login`. This repo uses pull request claims.")]
+    Login,
+    #[error(
+        "The login key is missing or was refused. Run `mergefloor login`. It is not known yet if this repo uses pull request claims."
+    )]
+    LoginUnknown,
+    /// The message of the claims service, as it is.
+    #[error("{0}")]
+    Service(String),
+}
+
 /// One refusal or one failure on the way to GitHub. Each text says what is wrong and what is expected.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("the Host header must be 127.0.0.1:{0}")]
+    #[error("The Host header must be 127.0.0.1:{0}. Run `mergefloor proxy install` again.")]
     Host(u16),
-    #[error("requests from a browser are not accepted")]
+    #[error("Requests from a browser are not accepted")]
     Origin,
     #[error(
-        "only git push over HTTP is accepted: GET /owner/repo.git/info/refs?service=git-receive-pack and POST /owner/repo.git/git-receive-pack"
+        "Only git push over HTTP is accepted: GET /owner/repo.git/info/refs?service=git-receive-pack and POST /owner/repo.git/git-receive-pack"
     )]
     Route,
-    #[error("the proxy key is missing or wrong, run `mergefloor proxy install` again")]
+    #[error("The proxy key is missing or wrong. Run `mergefloor proxy install` again.")]
     Key,
-    #[error("a compressed push is not accepted, send it without Content-Encoding")]
+    #[error("A compressed push is not accepted, send it without Content-Encoding")]
     Encoding,
-    #[error("the command list of the push is larger than the 1 MiB limit")]
+    #[error("The command list of the push is over the 1 MiB limit. Push fewer refs at a time.")]
     TooLarge,
-    #[error("the push request is not complete")]
+    #[error("The push request ended before the end of its command list. Run the push again.")]
     Incomplete,
-    #[error("the push request is not valid")]
+    #[error("The proxy could not read the command list of the push. Update git, then run the push again.")]
     Malformed,
-    #[error("the push request body could not be read: {}", .0.with_cause())]
+    #[error("The push request body could not be read: {}. Run the push again.", .0.with_cause())]
     Body(#[source] axum::Error),
-    #[error("the repo path must be owner/repo, with only letters, digits, '-', '_' and '.'")]
+    #[error("The repo path must be owner/repo, with only letters, digits, '-', '_' and '.'")]
     Path,
-    #[error("GitHub does not answer: {}", .0.with_cause())]
+    #[error("GitHub does not answer: {}. Run the push again.", .0.with_cause())]
     Unreachable(#[source] reqwest::Error),
-    #[error("the answer of GitHub stopped: {}", .0.with_cause())]
+    #[error("The answer of GitHub stopped: {}. Run the push again.", .0.with_cause())]
     Answer(#[source] reqwest::Error),
-    #[error("the push was refused: {0}")]
-    Refused(String),
+    #[error("The push was refused: {0}")]
+    Refused(Reason),
+    #[error(
+        "Cannot bind 127.0.0.1:{port}: {}. Stop the program that uses the port, then start the proxy again.",
+        .source.with_cause()
+    )]
+    Bind { port: u16, source: std::io::Error },
 }
 
 impl IntoResponse for Error {
@@ -44,7 +69,7 @@ impl IntoResponse for Error {
             }
             Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::Incomplete | Self::Malformed | Self::Body(_) | Self::Path => StatusCode::BAD_REQUEST,
-            Self::Unreachable(_) | Self::Answer(_) => StatusCode::BAD_GATEWAY,
+            Self::Unreachable(_) | Self::Answer(_) | Self::Bind { .. } => StatusCode::BAD_GATEWAY,
         };
         (status, self.to_string()).into_response()
     }

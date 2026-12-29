@@ -1,17 +1,21 @@
 //! The local git proxy. It has one GET route (info/refs) and one POST route (git-receive-pack). It asks the claim service before it forwards a push.
 
+use std::io;
 use std::net::Ipv4Addr;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::Arc;
 
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use futures_util::{StreamExt, stream};
+use futures_util::{Stream, StreamExt, stream};
+use gix_packetline::Channel;
+use gix_packetline::blocking_io::encode::{band_to_write, data_to_write, flush_to_write};
 use subtle::ConstantTimeEq;
+use tokio::sync::RwLock;
 
-use crate::error::{Error, WithCause};
+use crate::error::{Error, Reason, WithCause};
 use crate::gate::{self, Claims, Verdict};
 use crate::packet::{self, Push, Refusal, Scan};
 
@@ -52,9 +56,9 @@ where
 ///
 /// # Errors
 ///
-/// Returns the bind error when the port is taken or not allowed.
-pub async fn listen(port: u16) -> std::io::Result<tokio::net::TcpListener> {
-    tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await
+/// Returns `Error::Bind` when the port is taken or not allowed.
+pub async fn listen(port: u16) -> Result<tokio::net::TcpListener, Error> {
+    tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await.map_err(|source| Error::Bind { port, source })
 }
 
 enum Route {
@@ -96,16 +100,18 @@ async fn handle<C: Claims>(State(proxy): State<Arc<Proxy<C>>>, request: Request)
         return refuse(body, Error::Path).await;
     };
     match kind {
-        Route::Info => upstream(&proxy, Method::GET, &parts.uri, &parts.headers, None).await,
+        Route::Info => upstream(&proxy, Method::GET, &parts.uri, &parts.headers, None)
+            .await
+            .unwrap_or_else(IntoResponse::into_response),
         Route::Push => push(&proxy, &repo, &parts.uri, &parts.headers, body).await,
     }
 }
 
 async fn push<C: Claims>(proxy: &Proxy<C>, repo: &str, uri: &Uri, headers: &HeaderMap, body: Body) -> Response {
-    if headers.contains_key(header::CONTENT_ENCODING) {
-        return refuse(body, Error::Encoding).await;
-    }
     let mut stream = body.into_data_stream();
+    if headers.contains_key(header::CONTENT_ENCODING) {
+        return fail_push(&mut stream, Error::Encoding).await;
+    }
     let mut scanner = packet::Scanner::default();
     let mut seen = Vec::new();
     let push = loop {
@@ -114,21 +120,31 @@ async fn push<C: Claims>(proxy: &Proxy<C>, repo: &str, uri: &Uri, headers: &Head
                 seen.extend_from_slice(&chunk);
                 scanner.scan(&chunk)
             }
-            Some(Err(cause)) => return fail(&mut stream, Error::Body(cause)).await,
-            None => return fail(&mut stream, Error::Incomplete).await,
+            Some(Err(cause)) => return fail_push(&mut stream, Error::Body(cause)).await,
+            None => return fail_push(&mut stream, Error::Incomplete).await,
         };
         match scan {
             Scan::Done(push) => break push,
             Scan::NeedMore => {}
-            Scan::Refused(Refusal::TooLarge) => return fail(&mut stream, Error::TooLarge).await,
-            Scan::Refused(Refusal::Malformed) => return fail(&mut stream, Error::Malformed).await,
+            Scan::Refused(Refusal::TooLarge) => return fail_push(&mut stream, Error::TooLarge).await,
+            Scan::Refused(Refusal::Malformed) => return fail_push(&mut stream, Error::Malformed).await,
         }
     };
+    if push.refs.is_empty() {
+        // git sends a bare `0000` before a large pack. It changes no ref, so it needs no claim check.
+        drain(&mut stream).await;
+        let probe = reqwest::Body::from(b"0000".to_vec());
+        return match upstream(proxy, Method::POST, uri, headers, Some(probe)).await {
+            Ok(response) => response,
+            Err(error) => error.into_response(),
+        };
+    }
     let token = headers.get(CLAIM_HEADER).and_then(|v| v.to_str().ok());
     let verdict = match proxy.claims.check(repo, &push.refs, token).await {
         Ok(verdict) => verdict,
         Err(cause) => {
-            let saved = proxy.saved.read().unwrap_or_else(PoisonError::into_inner);
+            tracing::warn!(repo, kind = ?cause, "the claims service does not answer, the saved repo list decides");
+            let saved = proxy.saved.read().await;
             gate::when_down(repo, saved.as_deref(), cause)
         }
     };
@@ -142,33 +158,44 @@ async fn push<C: Claims>(proxy: &Proxy<C>, repo: &str, uri: &Uri, headers: &Head
             // The bytes already read go first, then the rest of the pack streams without buffering.
             let head = stream::once(std::future::ready(Ok::<Bytes, axum::Error>(Bytes::from(seen))));
             let body = reqwest::Body::wrap_stream(head.chain(stream));
-            upstream(proxy, Method::POST, uri, headers, Some(body)).await
+            match upstream(proxy, Method::POST, uri, headers, Some(body)).await {
+                Ok(response) => response,
+                Err(error) => refusal(&push, &Reason::Service(error.to_string())),
+            }
         }
     }
 }
 
-/// Discards the rest of a request body, then answers with `error`.
+/// Discards the rest of a request body, then answers with `error`. For the routes that git reads as plain HTTP.
 async fn refuse(body: Body, error: Error) -> Response {
-    fail(&mut body.into_data_stream(), error).await
+    drain(&mut body.into_data_stream()).await;
+    error.into_response()
 }
 
-async fn fail<S>(stream: &mut S, error: Error) -> Response
+/// Answers a push that failed before its command list was read. The refs are not known, so the text
+/// goes in a band 3 packet, which git prints as a remote error.
+async fn fail_push<S>(stream: &mut S, error: Error) -> Response
 where
-    S: stream::Stream<Item = Result<Bytes, axum::Error>> + Unpin,
+    S: Stream<Item = Result<Bytes, axum::Error>> + Unpin,
 {
     // Unread bytes make the kernel reset the socket, and the reset drops the answer. Drain first.
     drain(stream).await;
-    error.into_response()
+    let text = error.to_string();
+    let mut band = Vec::new();
+    if band_to_write(Channel::Error, text.as_bytes(), &mut band).is_err() || flush_to_write(&mut band).is_err() {
+        return error.into_response();
+    }
+    result(band)
 }
 
 /// Reads and discards the rest of a request body. The client is local git, so this ends with its pack.
 async fn drain<S>(stream: &mut S)
 where
-    S: stream::Stream<Item = Result<Bytes, axum::Error>> + Unpin,
+    S: Stream<Item = Result<Bytes, axum::Error>> + Unpin,
 {
     while let Some(next) = stream.next().await {
         if let Err(cause) = next {
-            eprintln!("could not read the rest of a refused request: {}", cause.with_cause());
+            tracing::warn!(error = %cause.with_cause(), "could not read the rest of a refused request");
             return;
         }
     }
@@ -181,7 +208,7 @@ async fn upstream<C>(
     uri: &Uri,
     headers: &HeaderMap,
     body: Option<reqwest::Body>,
-) -> Response {
+) -> Result<Response, Error> {
     let target = format!("{}{}", proxy.upstream, uri.path_and_query().map_or("", |pq| pq.as_str()));
     let mut request = proxy.http.request(method, target);
     for name in FORWARDED {
@@ -195,56 +222,58 @@ async fn upstream<C>(
     if let Some(body) = body {
         request = request.body(body);
     }
-    let answer = match request.send().await {
-        Ok(answer) => answer,
-        Err(cause) => return Error::Unreachable(cause).into_response(),
-    };
+    let answer = request.send().await.map_err(Error::Unreachable)?;
     let status = StatusCode::from_u16(answer.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let content_type =
         answer.headers().get(header::CONTENT_TYPE).and_then(|v| HeaderValue::from_bytes(v.as_bytes()).ok());
-    let bytes = match answer.bytes().await {
-        Ok(bytes) => bytes,
-        Err(cause) => return Error::Answer(cause).into_response(),
-    };
+    // The whole answer is read first, so a cut answer can still give a clear reason. WWW-Authenticate is left
+    // out on purpose: the proxy adds the login itself, so a password prompt of git cannot help.
+    let bytes = answer.bytes().await.map_err(Error::Answer)?;
     let mut response = (status, bytes).into_response();
     if let Some(value) = content_type {
         response.headers_mut().insert(header::CONTENT_TYPE, value);
     }
-    response
+    Ok(response)
 }
 
 /// Answers a refused push. With `report-status`, git expects a report: every ref is `ng` with the reason.
 /// Without it, the refusal is the answer itself.
-fn refusal(push: &Push, reason: &str) -> Response {
+fn refusal(push: &Push, reason: &Reason) -> Response {
     if !push.report {
-        return Error::Refused(reason.to_owned()).into_response();
+        return Error::Refused(reason.clone()).into_response();
     }
-    let mut report = pkt(b"unpack ok\n");
+    match report(push, &reason.to_string()) {
+        Ok(out) => result(out),
+        Err(_) => Error::Refused(reason.clone()).into_response(),
+    }
+}
+
+/// Writes the report of a refused push: `unpack ok`, one `ng` line per ref, then a flush.
+/// With `side-band-64k` the report goes in band 1, in chunks that fit one packet.
+fn report(push: &Push, reason: &str) -> io::Result<Vec<u8>> {
+    let mut lines = Vec::new();
+    data_to_write(b"unpack ok\n", &mut lines)?;
     let reason: String = reason.chars().map(|c| if c == '\n' || c == '\0' { ' ' } else { c }).collect();
     for name in &push.refs {
-        report.extend(pkt(format!("ng {name} {reason}\n").as_bytes()));
+        data_to_write(format!("ng {name} {reason}\n").as_bytes(), &mut lines)?;
     }
-    report.extend(b"0000");
-    let out = if push.side_band {
-        let mut banded = Vec::new();
-        for chunk in report.chunks(65515) {
-            banded.extend(pkt(&[&[1], chunk].concat()));
-        }
-        banded.extend(b"0000");
-        banded
-    } else {
-        report
-    };
-    let mut response = (StatusCode::OK, out).into_response();
+    flush_to_write(&mut lines)?;
+    if !push.side_band {
+        return Ok(lines);
+    }
+    let mut banded = Vec::new();
+    for chunk in lines.chunks(65515) {
+        band_to_write(Channel::Data, chunk, &mut banded)?;
+    }
+    flush_to_write(&mut banded)?;
+    Ok(banded)
+}
+
+/// The answer of the POST route: status 200 and the git result type, with the packets in the body.
+fn result(body: Vec<u8>) -> Response {
+    let mut response = (StatusCode::OK, body).into_response();
     response
         .headers_mut()
         .insert(header::CONTENT_TYPE, HeaderValue::from_static("application/x-git-receive-pack-result"));
     response
-}
-
-/// Frames one pkt-line.
-fn pkt(data: &[u8]) -> Vec<u8> {
-    let mut out = format!("{:04x}", data.len() + 4).into_bytes();
-    out.extend_from_slice(data);
-    out
 }

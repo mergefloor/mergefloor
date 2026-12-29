@@ -19,6 +19,14 @@ async fn send(port: u16, method: Method, path: &str, headers: &[(&str, &str)], b
     request.send().await.unwrap()
 }
 
+/// Reads a push answer that failed before its command list. It is 200 with one band 3 packet. Returns the body as text.
+async fn band_three(answer: reqwest::Response) -> String {
+    assert_eq!(answer.status(), 200);
+    let bytes = answer.bytes().await.unwrap();
+    assert_eq!(bytes[4], 3, "band 3 expected");
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 #[tokio::test]
 async fn the_listener_binds_loopback_on_the_given_port() {
     let listener = proxy::listen(0).await.unwrap();
@@ -77,6 +85,22 @@ async fn an_allowed_push_is_checked_once_and_forwarded_without_the_claim_header(
 }
 
 #[tokio::test]
+async fn an_empty_probe_makes_no_claim_check_and_only_its_four_bytes_go_upstream() {
+    let (up, seen) = upstream().await;
+    let fake = Fake { refuse: Some("claimed by another session".into()), ..Fake::default() };
+    let log = fake.seen.clone();
+    let port = start(fake, None, &up).await;
+    let command = pkt(&format!("{OLD} {NEW} refs/heads/main\0report-status\n"));
+    let body = [b"0000".as_slice(), command.as_bytes()].concat();
+    let answer = post(port, RECEIVE, body).await;
+    assert_eq!(answer.text().await.unwrap(), "forwarded");
+    assert!(log.lock().unwrap().is_empty());
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].2, b"0000");
+}
+
+#[tokio::test]
 async fn the_info_refs_get_keeps_its_query() {
     let (up, seen) = upstream().await;
     let port = start(Fake::default(), None, &up).await;
@@ -111,8 +135,12 @@ async fn without_a_saved_list_the_refusal_names_the_login_and_says_not_known_yet
     let port = start(fake, None, &up).await;
     let answer = post(port, RECEIVE, push_body(&["refs/heads/a"], "report-status")).await;
     let text = report_text(&answer.bytes().await.unwrap(), false);
-    assert!(text.contains("Not logged in. Run `mergefloor login`."), "{text}");
-    assert!(text.contains("It is not known yet if this repo uses pull request claims."), "{text}");
+    assert!(
+        text.contains(
+            "The login key is missing or was refused. Run `mergefloor login`. It is not known yet if this repo uses pull request claims."
+        ),
+        "{text}"
+    );
     assert!(!text.contains("saved repo list") && !text.contains("enabled"), "{text}");
 }
 
@@ -120,20 +148,19 @@ async fn without_a_saved_list_the_refusal_names_the_login_and_says_not_known_yet
 type Case<'a> = (Method, &'a str, &'a [(&'a str, &'a str)], &'a str);
 
 #[tokio::test]
-async fn requests_outside_the_routes_or_with_an_origin_or_encoding_get_403_and_no_upstream_request() {
+async fn requests_outside_the_routes_or_with_an_origin_get_403_and_no_upstream_request() {
     let (up, seen) = upstream().await;
     let fake = Fake::default();
     let log = fake.seen.clone();
     let port = start(fake, None, &up).await;
-    let route = "only git push over HTTP is accepted";
-    let cases: [Case<'_>; 7] = [
+    let route = "Only git push over HTTP is accepted";
+    let cases: [Case<'_>; 6] = [
         (Method::GET, "/o/r.git/info/refs?service=git-receive-pack2", &[], route),
         (Method::POST, "/o/r.git/info/refs?service=git-receive-pack", &[], route),
         (Method::GET, RECEIVE, &[], route),
         (Method::POST, "/o/r.git/git-receive-pack?x=1", &[], route),
         (Method::POST, "/o/r.git/git-upload-pack", &[], route),
-        (Method::POST, RECEIVE, &[("origin", "http://evil.example")], "requests from a browser are not accepted"),
-        (Method::POST, RECEIVE, &[("content-encoding", "gzip")], "a compressed push is not accepted"),
+        (Method::POST, RECEIVE, &[("origin", "http://evil.example")], "Requests from a browser are not accepted"),
     ];
     for (method, path, extra, expected) in cases {
         let mut headers = vec![(KEY_HEADER, KEY)];
@@ -143,6 +170,11 @@ async fn requests_outside_the_routes_or_with_an_origin_or_encoding_get_403_and_n
         let text = answer.text().await.unwrap();
         assert!(text.contains(expected), "{path}: {text}");
     }
+    let encoded = [(KEY_HEADER, KEY), ("content-encoding", "gzip")];
+    let text =
+        band_three(send(port, Method::POST, RECEIVE, &encoded, push_body(&["refs/heads/a"], "report-status")).await)
+            .await;
+    assert!(text.contains("A compressed push is not accepted"), "{text}");
     assert!(seen.lock().unwrap().is_empty());
     assert!(log.lock().unwrap().is_empty());
 }
@@ -215,7 +247,7 @@ async fn dot_segments_and_encoded_names_are_refused_on_both_routes() {
         let request = [head.as_bytes(), &payload].concat();
         let answer = raw(port, &request).await;
         assert!(answer.starts_with("HTTP/1.1 400 Bad Request\r\n"), "{path}: {answer}");
-        assert!(answer.contains("the repo path must be owner/repo"), "{path}: {answer}");
+        assert!(answer.contains("The repo path must be owner/repo"), "{path}: {answer}");
     }
     assert!(seen.lock().unwrap().is_empty());
     assert!(log.lock().unwrap().is_empty());
@@ -229,7 +261,7 @@ async fn a_refused_push_without_report_status_is_403_with_the_reason() {
     let answer = post(port, RECEIVE, push_body(&["refs/heads/a"], "")).await;
     assert_eq!(answer.status(), 403);
     let text = answer.text().await.unwrap();
-    assert_eq!(text, "the push was refused: claimed by another session");
+    assert_eq!(text, "The push was refused: claimed by another session");
     assert!(seen.lock().unwrap().is_empty());
 }
 
@@ -245,19 +277,30 @@ async fn an_unreachable_upstream_gets_502_with_the_cause_and_no_login_key() {
 }
 
 #[tokio::test]
-async fn an_early_ended_push_gets_400_not_complete_and_no_upstream_request() {
+async fn an_unreachable_upstream_on_the_push_route_is_reported_in_the_report() {
+    let port = start_keyed(Fake::default(), None, "http://127.0.0.1:1", KEY, None).await;
+    let answer = post(port, RECEIVE, push_body(&["refs/heads/a"], "report-status")).await;
+    let text = report_text(&answer.bytes().await.unwrap(), false);
+    assert!(text.contains("ng refs/heads/a GitHub does not answer"), "{text}");
+}
+
+#[tokio::test]
+async fn an_early_ended_push_gets_a_band_three_answer_that_says_not_complete() {
     let (up, seen) = upstream().await;
     let port = start(Fake::default(), None, &up).await;
     let body = push_body(&["refs/heads/a"], "report-status");
     let partial = &body[..body.len() - 4];
     let answer = raw(port, &raw_post(port, RECEIVE, partial)).await;
-    assert!(answer.starts_with("HTTP/1.1 400 Bad Request\r\n"), "{answer}");
-    assert!(answer.contains("the push request is not complete"), "{answer}");
+    assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+    assert!(
+        answer.contains("The push request ended before the end of its command list. Run the push again."),
+        "{answer}"
+    );
     assert!(seen.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
-async fn malformed_push_bodies_get_400_not_valid_and_no_upstream_request() {
+async fn malformed_push_bodies_get_a_band_three_answer_and_no_upstream_request() {
     let (up, seen) = upstream().await;
     let fake = Fake::default();
     let log = fake.seen.clone();
@@ -268,24 +311,21 @@ async fn malformed_push_bodies_get_400_not_valid_and_no_upstream_request() {
         format!("{}0000", pkt("shallow not-a-sha\n")),
     ];
     for body in bodies {
-        let answer = post(port, RECEIVE, body.into_bytes()).await;
-        assert_eq!(answer.status(), 400);
-        assert_eq!(answer.text().await.unwrap(), "the push request is not valid");
+        let text = band_three(post(port, RECEIVE, body.into_bytes()).await).await;
+        assert!(text.contains("The proxy could not read the command list of the push. Update git"), "{text}");
     }
     assert!(seen.lock().unwrap().is_empty());
     assert!(log.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
-async fn more_than_one_mebibyte_of_commands_gets_413_that_names_the_limit() {
+async fn more_than_one_mebibyte_of_commands_gets_a_band_three_answer_that_names_the_limit() {
     let (up, seen) = upstream().await;
     let port = start(Fake::default(), None, &up).await;
     let line = pkt(&format!("{OLD} {NEW} refs/heads/x\n"));
     let body = line.repeat((1 << 20) / line.len() + 2).into_bytes();
-    let answer = post(port, RECEIVE, body).await;
-    assert_eq!(answer.status(), 413);
-    let text = answer.text().await.unwrap();
-    assert!(text.contains("1 MiB"), "{text}");
+    let text = band_three(post(port, RECEIVE, body).await).await;
+    assert!(text.contains("1 MiB") && text.contains("Push fewer refs at a time."), "{text}");
     assert!(seen.lock().unwrap().is_empty());
 }
 
@@ -314,18 +354,18 @@ async fn a_refused_route_with_a_large_body_still_gets_its_full_403() {
     body.extend(vec![0u8; 2 << 20]);
     let answer = raw(port, &raw_post(port, "/o/r.git/other", &body)).await;
     assert!(answer.starts_with("HTTP/1.1 403 Forbidden\r\n"), "{}", &answer[..answer.len().min(200)]);
-    assert!(answer.contains("only git push over HTTP is accepted"));
+    assert!(answer.contains("Only git push over HTTP is accepted"));
     assert!(seen.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
-async fn a_malformed_push_with_a_large_body_still_gets_its_full_400() {
+async fn a_malformed_push_with_a_large_body_still_gets_its_full_answer() {
     let (up, seen) = upstream().await;
     let port = start(Fake::default(), None, &up).await;
     let mut body = pkt("not a command\n").into_bytes();
     body.extend(vec![0u8; 2 << 20]);
     let answer = raw(port, &raw_post(port, RECEIVE, &body)).await;
-    assert!(answer.starts_with("HTTP/1.1 400 Bad Request\r\n"), "{}", &answer[..answer.len().min(200)]);
-    assert!(answer.contains("the push request is not valid"));
+    assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{}", &answer[..answer.len().min(200)]);
+    assert!(answer.contains("The proxy could not read the command list of the push"));
     assert!(seen.lock().unwrap().is_empty());
 }

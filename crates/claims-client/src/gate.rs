@@ -2,12 +2,14 @@
 
 use std::future::Future;
 
+use crate::error::Reason;
+
 /// The answer of the service for one push.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     Allowed,
     /// The reason is shown to the user in the git report.
-    Refused(String),
+    Refused(Reason),
 }
 
 /// The service cannot decide: a network error, a timeout, a 5xx answer, or a 401 answer.
@@ -33,27 +35,19 @@ pub trait Claims: Send + Sync + 'static {
     fn enabled(&self) -> impl Future<Output = Result<Vec<String>, Unavailable>> + Send;
 }
 
-const DOWN: &str = "MergeFloor Claims does not answer, so this push was stopped. Try again in a minute.";
-const LOGIN: &str = "Not logged in. Run `mergefloor login`.";
-const LISTED: &str = "This repo uses pull request claims.";
-const UNKNOWN: &str = "It is not known yet if this repo uses pull request claims.";
-
 /// The verdict when the service cannot decide.
 ///
 /// `saved` is the list of enabled repos saved at the last good refresh. `None` means no list was ever saved.
 #[must_use]
 pub fn when_down(repo: &str, saved: Option<&[String]>, cause: Unavailable) -> Verdict {
-    match saved {
-        None => Verdict::Refused(match cause {
-            Unavailable::Down => format!("{DOWN} {UNKNOWN}"),
-            Unavailable::Login => format!("{LOGIN} {UNKNOWN}"),
-        }),
-        Some(list) if list.iter().any(|enabled| enabled == repo) => Verdict::Refused(match cause {
-            Unavailable::Down => DOWN.to_owned(),
-            Unavailable::Login => format!("{LOGIN} {LISTED}"),
-        }),
-        Some(_) => Verdict::Allowed,
-    }
+    let reason = match (saved, cause) {
+        (None, Unavailable::Down) => Reason::DownUnknown,
+        (None, Unavailable::Login) => Reason::LoginUnknown,
+        (Some(list), Unavailable::Down) if list.iter().any(|enabled| enabled == repo) => Reason::Down,
+        (Some(list), Unavailable::Login) if list.iter().any(|enabled| enabled == repo) => Reason::Login,
+        (Some(_), _) => return Verdict::Allowed,
+    };
+    Verdict::Refused(reason)
 }
 
 /// Reads `owner/repo` from the first two path parts. Drops a trailing `.git` and lowercases.
@@ -81,7 +75,7 @@ mod tests {
     #[test]
     fn a_listed_repo_is_refused_when_the_service_cannot_decide() {
         let saved = ["o/r".to_string()];
-        assert!(matches!(when_down("o/r", Some(&saved), Unavailable::Down), Verdict::Refused(_)));
+        assert_eq!(when_down("o/r", Some(&saved), Unavailable::Down), Verdict::Refused(Reason::Down));
     }
 
     #[test]
@@ -92,13 +86,18 @@ mod tests {
 
     #[test]
     fn no_saved_list_refuses_when_the_service_cannot_decide() {
-        assert!(matches!(when_down("o/r", None, Unavailable::Down), Verdict::Refused(_)));
+        assert_eq!(when_down("o/r", None, Unavailable::Down), Verdict::Refused(Reason::DownUnknown));
     }
 
     #[test]
-    fn a_login_refusal_names_the_login_command() {
-        let Verdict::Refused(reason) = when_down("o/r", None, Unavailable::Login) else { panic!("refused expected") };
-        assert!(reason.contains("mergefloor login"));
+    fn a_listed_repo_with_a_refused_login_gets_the_login_reason() {
+        let saved = ["o/r".to_string()];
+        assert_eq!(when_down("o/r", Some(&saved), Unavailable::Login), Verdict::Refused(Reason::Login));
+    }
+
+    #[test]
+    fn no_saved_list_with_a_refused_login_gets_the_unknown_login_reason() {
+        assert_eq!(when_down("o/r", None, Unavailable::Login), Verdict::Refused(Reason::LoginUnknown));
     }
 
     #[test]

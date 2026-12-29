@@ -4,7 +4,8 @@
 
 mod common;
 
-use common::{KEY_HEADER, LOCKED, TOKEN, receive_posts, rig, stderr};
+use common::{KEY, KEY_HEADER, LOCKED, OLD, TOKEN, pkt, receive_posts, rig, stderr};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_branch_without_a_claim_passes_without_a_token() {
@@ -26,6 +27,8 @@ async fn a_nine_mb_push_with_a_token_passes_and_the_token_stays_home() {
     let push = rig.git(&rig.work(), &["-c", extra.as_str(), "push", &rig.proxy_url, &format!("HEAD:{LOCKED}")]).await;
     assert!(push.status.success(), "{}", stderr(&push));
     assert_eq!(rig.server_ref(LOCKED).await.as_deref(), Some(commit.as_str()));
+    // The empty `0000` probe makes no claim check. The pack POST makes exactly one.
+    assert_eq!(rig.claims.checks.lock().unwrap().len(), 1);
     let last = rig.claims.checks.lock().unwrap().last().cloned();
     assert_eq!(last.map(|(_, token)| token), Some(Some(TOKEN.to_owned())));
     // Git sends an empty `0000` probe POST before a body larger than http.postBuffer, then the pack.
@@ -193,4 +196,68 @@ async fn a_force_push_passes_with_a_token_and_a_delete_without_one_is_refused() 
     assert_eq!(rig.server_ref(LOCKED).await.as_deref(), Some(forced.as_str()));
     let last = rig.claims.checks.lock().unwrap().last().cloned().unwrap();
     assert_eq!(last, (vec![LOCKED.to_string()], None));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_over_one_mebibyte_of_commands_fails_with_the_reason() {
+    let rig = rig("command-list-too-large").await;
+    rig.commit(&rig.work(), "data.bin", 1024, 101).await;
+    let part = "a".repeat(200);
+    let refspecs: Vec<String> = (0..1800).map(|i| format!("HEAD:refs/heads/{i:04}/{part}/{part}/{part}")).collect();
+    let mut args = vec!["push", rig.proxy_url.as_str()];
+    args.extend(refspecs.iter().map(String::as_str));
+    let push = rig.git(&rig.work(), &args).await;
+    assert!(!push.status.success());
+    assert!(stderr(&push).contains("Push fewer refs at a time"), "{}", stderr(&push));
+    // The command list never completed, so no claim check ran and only the empty probe may reach the server.
+    assert!(rig.claims.checks.lock().unwrap().is_empty());
+    assert!(receive_posts(&rig.seen) <= 1);
+}
+
+/// A GitHub stand-in. It answers the ref advertisement to a GET, and drops every POST without an answer.
+async fn github_that_drops_the_push() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let advert = format!(
+        "{}0000{}0000",
+        pkt("# service=git-receive-pack\n"),
+        pkt(&format!("{OLD} capabilities^{{}}\0report-status side-band-64k\n"))
+    );
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else { return };
+            let advert = advert.clone();
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0u8];
+                    if stream.read_exact(&mut byte).await.is_err() {
+                        return;
+                    }
+                    head.push(byte[0]);
+                }
+                if head.starts_with(b"GET ") {
+                    let answer = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/x-git-receive-pack-advertisement\r\nConnection: close\r\n\r\n{advert}"
+                    );
+                    let _ = stream.write_all(answer.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                }
+            });
+        }
+    });
+    url
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_fails_with_the_reason_when_github_drops_the_push() {
+    let rig = rig("github-gone").await;
+    rig.commit(&rig.work(), "data.bin", 1024, 91).await;
+    let github = github_that_drops_the_push().await;
+    let port = common::start(common::Fake::default(), None, &github).await;
+    let proxy = format!("http://127.0.0.1:{port}/o/r.git");
+    let extra = format!("http.http://127.0.0.1:{port}/.extraHeader={KEY_HEADER}: {KEY}");
+    let push = rig.git(&rig.work(), &["-c", extra.as_str(), "push", &proxy, "HEAD:refs/heads/free"]).await;
+    assert!(!push.status.success());
+    assert!(stderr(&push).contains("GitHub does not answer"), "{}", stderr(&push));
 }
