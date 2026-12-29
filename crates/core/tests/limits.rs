@@ -37,6 +37,13 @@ fn tells_when_the_saved_limits_are_not_readable() {
     assert_eq!(Store::default().limits("").unwrap(), Limits::new());
 }
 
+#[test]
+fn tells_when_the_saved_areas_are_not_readable() {
+    let store = Store::load([("areas:".into(), "{}".into())], []).unwrap();
+    assert!(matches!(store.try_areas(""), Err(ReadError::Format(_))));
+    assert!(store.areas("").is_empty());
+}
+
 /// An older version does not know the row of the limits. It must keep the row, so a person can go back and forth.
 #[test]
 fn a_version_that_does_not_know_a_row_keeps_it() {

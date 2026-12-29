@@ -4,8 +4,40 @@ use serde::Serialize;
 
 /// The start of the text for a failure without its own text.
 pub const FAILED: &str = "Something failed here.";
+/// The page still works without these saved values, so each host shows the text as a notice.
+pub const AREAS_NOT_READABLE: &str = "The saved areas are not readable, so the page shows none. Make the areas again";
+pub const LIMITS_NOT_READABLE: &str =
+    "The saved max values are not readable, so no siren turns on. Set the max values again";
 
-/// What a host writes to its log for a failed request. The person gets the same code.
+/// What went wrong. The logs and the pages of all hosts use these names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// The person can correct the request.
+    Refused,
+    GitHub,
+    FreeLimit,
+    NotSaved,
+    AreasNotReadable,
+    LimitsNotReadable,
+    Failed,
+}
+
+impl Kind {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Refused => "refused",
+            Self::GitHub => "github",
+            Self::FreeLimit => "limit",
+            Self::NotSaved => "not_saved",
+            Self::AreasNotReadable => "areas_not_readable",
+            Self::LimitsNotReadable => "limits_not_readable",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// What a host writes to its log for a request without a good answer. The person gets the same code.
 #[derive(Debug, Serialize)]
 pub struct Failure {
     pub event: &'static str,
@@ -16,8 +48,9 @@ pub struct Failure {
 
 impl Failure {
     #[must_use]
-    pub fn new(code: String, kind: &'static str, reason: String) -> Self {
-        Self { event: "request_failed", code, kind, reason }
+    pub fn new(code: String, kind: Kind, reason: String) -> Self {
+        let event = if kind == Kind::Refused { "request_refused" } else { "request_failed" };
+        Self { event, code, kind: kind.name(), reason }
     }
 
     /// The text for the person.

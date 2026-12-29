@@ -4,7 +4,7 @@ use std::{convert::Infallible, sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
-    extract::{Path, Query, Request, State},
+    extract::{Path, Query, Request, State, rejection::QueryRejection},
     http::{StatusCode, header, uri::Authority},
     middleware::{self, Next},
     response::{IntoResponse, Response, Sse, sse},
@@ -24,7 +24,7 @@ use tokio_stream::wrappers::BroadcastStream;
 
 use crate::{
     page,
-    problem::{Body as Sent, Problem, bad_request, trace},
+    problem::{Body as Sent, Problem, trace},
     runner::{Event, Runner},
 };
 
@@ -55,34 +55,44 @@ async fn check_host(hosts: Arc<[String]>, request: Request, next: Next) -> Respo
     let host = request.headers().get(header::HOST).and_then(|host| host.to_str().ok()?.parse::<Authority>().ok());
     match host {
         Some(host) if hosts.iter().any(|known| known == host.host()) => next.run(request).await,
-        _ => Problem::Told(StatusCode::FORBIDDEN, "Unknown host. Add its name to ALLOWED_HOSTS of the server".into())
-            .into_response(),
+        _ => Problem::UnknownHost.into_response(),
     }
 }
 
-async fn dashboard(State(runner): App, Query(query): Query<dashboard::Query>) -> Answer<Json<Value>> {
+/// The page still works without a saved value that is not readable. It shows the notice.
+fn or_notice<T: Default>(saved: Result<T, Problem>, notices: &mut Vec<String>) -> T {
+    saved.unwrap_or_else(|problem| {
+        notices.push(problem.report().1);
+        T::default()
+    })
+}
+
+async fn dashboard(State(runner): App, query: Result<Query<dashboard::Query>, QueryRejection>) -> Answer<Json<Value>> {
+    let Query(query) = query?;
     let now = now();
-    let request = dashboard::Request::read(&query, now).map_err(|error| bad_request(&error))?;
-    let (mut answer, notice) = {
+    let request = dashboard::Request::read(&query, now)?;
+    let mut notices = Vec::new();
+    let mut answer = {
         let patterns = runner.engine.patterns();
         let store = runner.engine.store();
         let mut data = store.read(request.prs_since(), |_| true);
         data.patterns = patterns;
-        data.areas = store.areas("");
-        let limits = store.limits("").map_err(|error| Problem::from(error).report().1);
-        let notice = limits.as_ref().err().cloned();
-        data.limits = limits.unwrap_or_default();
+        data.areas = or_notice(store.try_areas("").map_err(Problem::Areas), &mut notices);
+        data.limits = or_notice(store.limits("").map_err(Problem::Limits), &mut notices);
         data.quota_samples = store.quota_samples(request.samples_since(now), now);
-        (serde_json::to_value(build_dashboard(&data, &request, now))?, notice)
+        serde_json::to_value(build_dashboard(&data, &request, now))?
     };
     answer["host"] = gethostname::gethostname().to_string_lossy().into();
     answer["sync"] = serde_json::to_value(runner.status())?;
-    answer["limitsNotice"] = notice.into();
-    let Some(path) = query.path else { return Ok(Json(answer)) };
-    match read_path(&answer, &path) {
-        Some(value) => Ok(Json(json!({ "path": path, "value": value }))),
-        None => Err(Problem::Told(StatusCode::NOT_FOUND, format!("Nothing at {path}"))),
+    let Some(path) = query.path else {
+        answer["notices"] = notices.into();
+        return Ok(Json(answer));
+    };
+    let value = read_path(&answer, &path);
+    if notices.is_empty() {
+        return value.map(|value| Json(json!({ "path": path, "value": value }))).ok_or(Problem::NothingAt(path));
     }
+    Ok(Json(json!({ "path": path, "value": value, "notices": notices })))
 }
 
 /// Tells the page when data changes. An open stream also switches the server to live checks.
@@ -111,7 +121,7 @@ struct NewRepo {
 
 async fn add_repo(State(runner): App, Sent(body): Sent<NewRepo>) -> Answer<(StatusCode, Json<Value>)> {
     let name = Some(body.name).filter(|name| is_trackable(name));
-    let name = name.ok_or_else(|| bad_request(&"Use the form owner/repo or owner/name-*"))?;
+    let name = name.ok_or(Problem::RepoName)?;
     runner.refresh_token().await;
     let name = if is_pattern(&name) {
         runner.engine.set_pattern(&name, true);
@@ -133,7 +143,7 @@ async fn remove_repo(State(runner): App, Path((owner, name)): Path<(String, Stri
     } else {
         let patterns = runner.engine.patterns();
         if let Some(pattern) = patterns.iter().find(|pattern| RepoFilter::new(pattern).matches(&name, "")) {
-            return Err(Problem::Told(StatusCode::CONFLICT, format!("The pattern {pattern} tracks this repo")));
+            return Err(Problem::TrackedBy(pattern.clone()));
         }
         runner.engine.set_chosen(&name, false);
     }
@@ -145,21 +155,21 @@ async fn remove_repo(State(runner): App, Path((owner, name)): Path<(String, Stri
 /// Tracks what the person chose. The choice stays saved when GitHub does not answer.
 async fn apply(runner: &Runner) -> Answer<()> {
     let result = runner.engine.apply_choice().await;
-    runner.save()?;
+    runner.save().map_err(Problem::NotSaved)?;
     Ok(result?)
 }
 
 async fn set_areas(State(runner): App, Sent(body): Sent<Value>) -> Answer<Response> {
-    let areas = read_areas(&body).map_err(|error| bad_request(&error))?;
+    let areas = read_areas(&body)?;
     runner.engine.set_areas("", &areas);
-    runner.save()?;
+    runner.save().map_err(Problem::NotSaved)?;
     Ok(Json(areas).into_response())
 }
 
 async fn set_limits(State(runner): App, Sent(body): Sent<Value>) -> Answer<Response> {
-    let limits = read_limits(&body).map_err(|error| bad_request(&error))?;
+    let limits = read_limits(&body)?;
     runner.engine.store().set_limits("", &limits);
-    runner.save()?;
+    runner.save().map_err(Problem::NotSaved)?;
     Ok(Json(limits).into_response())
 }
 
@@ -227,7 +237,11 @@ mod tests {
         let (_, one) = read(&app, "/api/dashboard?window=30d&filter=acme/web&path=total.open").await;
         assert_eq!(one, json!({ "path": "total.open", "value": all["total"]["open"] }));
         assert_eq!(read(&app, "/api/dashboard?path=total.nope").await.0, StatusCode::NOT_FOUND);
-        assert_eq!(read(&app, "/api/dashboard?window=2h").await.0, StatusCode::BAD_REQUEST);
+        for query in ["window=2h", "stale=x"] {
+            let (status, refused) = read(&app, &format!("/api/dashboard?{query}")).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert!(has_code(&refused), "{refused}");
+        }
     }
 
     #[tokio::test]
@@ -253,15 +267,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tells_that_the_limits_are_not_readable() {
+    async fn tells_which_saved_values_are_not_readable() {
         let runner =
             Runner::new(demo::engine(), Database::in_memory().unwrap(), TokenSource::Fixed("x".into()), 30, 600);
-        *runner.engine.store() = Store::load([("limits:".into(), "[]".into())], []).unwrap();
+        *runner.engine.store() =
+            Store::load([("limits:".into(), "[]".into()), ("areas:".into(), "{}".into())], []).unwrap();
         let app = router(Arc::new(runner), vec!["localhost".into()]);
         let (status, answer) = read(&app, "/api/dashboard").await;
         assert_eq!(status, StatusCode::OK);
-        let notice = answer["limitsNotice"].as_str().unwrap();
-        assert!(notice.contains("not readable") && notice.contains(". Code: "), "{notice}");
+        for answer in [answer, read(&app, "/api/dashboard?path=limits").await.1] {
+            let notices = answer["notices"].as_array().unwrap();
+            assert_eq!(notices.len(), 2, "{answer}");
+            for notice in notices {
+                let notice = notice.as_str().unwrap();
+                assert!(notice.contains("not readable") && notice.contains(". Code: "), "{notice}");
+            }
+        }
     }
 
     #[tokio::test]

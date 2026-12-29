@@ -3,12 +3,17 @@
 use axum::{
     Json,
     body::to_bytes,
-    extract::{FromRequest, Request, rejection::JsonRejection},
+    extract::{
+        FromRequest, MatchedPath, Request,
+        rejection::{JsonRejection, QueryRejection},
+    },
     http::{StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
 };
-use mergefloor_core::error::{FAILED, Failure, ReadError};
+use mergefloor_core::error::{
+    AREAS_NOT_READABLE, AreaError, FAILED, Failure, Kind, LIMITS_NOT_READABLE, LimitError, ReadError, RequestError,
+};
 use mergefloor_github::Error;
 use serde::de::DeserializeOwned;
 use serde_json::json;
@@ -20,12 +25,24 @@ const LONGEST: usize = 4096;
 /// An error that the page shows.
 #[derive(Debug)]
 pub enum Problem {
-    /// The text tells the person what to do.
-    Told(StatusCode, String),
+    UnknownHost,
+    Query(QueryRejection),
+    Request(RequestError),
+    NothingAt(String),
+    RepoName,
+    /// The pattern that tracks the repo.
+    TrackedBy(String),
+    Area(AreaError),
+    Limit(LimitError),
     /// The body is not the JSON that the route needs.
     Body(JsonRejection),
+    /// An error answer of another layer, for example the file route or the cross-site check.
+    Layer(StatusCode, String),
+    GitHub(Error),
     /// A change is only in memory.
-    NotSaved(rusqlite::Error),
+    NotSaved(anyhow::Error),
+    /// The page still works, but without the areas.
+    Areas(ReadError),
     /// The page still works, but without the max values.
     Limits(ReadError),
     Failed(serde_json::Error),
@@ -39,35 +56,73 @@ impl Problem {
     /// The status and the text for the person. The log gets the same code with the reason.
     pub fn report(self) -> (StatusCode, String) {
         const FAILURE: StatusCode = StatusCode::INTERNAL_SERVER_ERROR;
+        let failed = || format!("{FAILED} Look for the code in the log of the server");
+        let refused = |status, text: String| (status, Kind::Refused, text.clone(), text);
         let (status, kind, text, reason) = match self {
-            Self::Told(status, text) => (status, "told", text.clone(), text),
-            Self::Body(rejection) => (rejection.status(), "body", body_text(&rejection).into(), rejection.body_text()),
+            Self::UnknownHost => {
+                refused(StatusCode::FORBIDDEN, "Unknown host. Add its name to ALLOWED_HOSTS of the server".into())
+            }
+            Self::Query(rejection) => (
+                rejection.status(),
+                Kind::Refused,
+                "The address has a wrong value. Correct it, then try again".into(),
+                rejection.body_text(),
+            ),
+            Self::Request(error) => refused(StatusCode::BAD_REQUEST, error.to_string()),
+            Self::NothingAt(path) => refused(StatusCode::NOT_FOUND, format!("Nothing at {path}")),
+            Self::RepoName => refused(StatusCode::BAD_REQUEST, "Use the form owner/repo or owner/name-*".into()),
+            Self::TrackedBy(pattern) => {
+                refused(StatusCode::CONFLICT, format!("The pattern {pattern} tracks this repo"))
+            }
+            Self::Area(error) => refused(StatusCode::BAD_REQUEST, error.to_string()),
+            Self::Limit(error) => refused(StatusCode::BAD_REQUEST, error.to_string()),
+            Self::Body(rejection) => {
+                (rejection.status(), Kind::Refused, body_text(&rejection).into(), rejection.body_text())
+            }
+            Self::Layer(status, reason) if status.is_client_error() => {
+                (status, Kind::Refused, layer_text(status).into(), reason)
+            }
+            Self::Layer(status, reason) => (status, Kind::Failed, failed(), reason),
+            Self::GitHub(error) => (StatusCode::BAD_GATEWAY, Kind::GitHub, error.to_string(), error.to_string()),
             Self::NotSaved(error) => (
                 FAILURE,
-                "not_saved",
+                Kind::NotSaved,
                 "The change is not saved, and a restart loses it. Check the disk of the server, restart it, then make the change again".into(),
+                format!("{error:#}"),
+            ),
+            Self::Areas(error) => (
+                FAILURE,
+                Kind::AreasNotReadable,
+                AREAS_NOT_READABLE.into(),
                 error.to_string(),
             ),
             Self::Limits(error) => (
                 FAILURE,
-                "limits_not_readable",
-                "The saved max values are not readable, so no siren turns on. Set the max values again".into(),
+                Kind::LimitsNotReadable,
+                LIMITS_NOT_READABLE.into(),
                 error.to_string(),
             ),
-            Self::Failed(error) => {
-                (FAILURE, "failed", format!("{FAILED} Look for the code in the log of the server"), error.to_string())
-            }
+            Self::Failed(error) => (FAILURE, Kind::Failed, failed(), error.to_string()),
         };
         let failure = Failure::new(format!("{:08x}", fastrand::u32(..)), kind, reason);
         let told = failure.tell(&text);
-        let Failure { event, code, reason, .. } = failure;
+        let Failure { event, code, kind, reason } = failure;
         if status.is_server_error() {
             Span::current().record("otel.status_code", "ERROR");
             error!(event, code, kind, reason);
         } else {
-            warn!(event = "request_refused", code, kind, reason);
+            warn!(event, code, kind, reason);
         }
         (status, told)
+    }
+}
+
+fn layer_text(status: StatusCode) -> &'static str {
+    match status {
+        StatusCode::FORBIDDEN => "The request came from a different site. Open the page of this server, then try again",
+        StatusCode::NOT_FOUND => "Nothing is at this address. Open the start page",
+        StatusCode::METHOD_NOT_ALLOWED => "This address does not support this method",
+        _ => "The request is not correct. Correct it, then send it again",
     }
 }
 
@@ -92,38 +147,24 @@ impl IntoResponse for Problem {
     }
 }
 
-impl From<JsonRejection> for Problem {
-    fn from(rejection: JsonRejection) -> Self {
-        Self::Body(rejection)
-    }
+macro_rules! from {
+    ($($error:ty => $variant:ident),+ $(,)?) => {
+        $(impl From<$error> for Problem {
+            fn from(error: $error) -> Self {
+                Self::$variant(error)
+            }
+        })+
+    };
 }
 
-impl From<rusqlite::Error> for Problem {
-    fn from(error: rusqlite::Error) -> Self {
-        Self::NotSaved(error)
-    }
-}
-
-impl From<ReadError> for Problem {
-    fn from(error: ReadError) -> Self {
-        Self::Limits(error)
-    }
-}
-
-impl From<serde_json::Error> for Problem {
-    fn from(error: serde_json::Error) -> Self {
-        Self::Failed(error)
-    }
-}
-
-impl From<Error> for Problem {
-    fn from(error: Error) -> Self {
-        Self::Told(StatusCode::BAD_GATEWAY, error.to_string())
-    }
-}
-
-pub fn bad_request(reason: &impl ToString) -> Problem {
-    Problem::Told(StatusCode::BAD_REQUEST, reason.to_string())
+from! {
+    QueryRejection => Query,
+    RequestError => Request,
+    AreaError => Area,
+    LimitError => Limit,
+    JsonRejection => Body,
+    Error => GitHub,
+    serde_json::Error => Failed,
 }
 
 /// The JSON body of a request. A body that is not valid becomes a [`Problem`].
@@ -145,33 +186,36 @@ fn trace_id(request: &Request) -> Option<&str> {
     is_valid.then_some(id)
 }
 
-/// Puts each request in a span, so each log line of it has the path and the trace of the caller.
-/// Each error answer gets a code.
+/// Puts each request in a span, so each log line of it has the route and the ids of the trace.
+/// The trace is the one of the caller, or a new one. Each error answer gets a code.
 pub async fn trace(request: Request, next: Next) -> Response {
     let span = info_span!(
         "request",
-        method = %request.method(),
-        path = request.uri().path(),
-        trace_id = trace_id(&request),
-        status = field::Empty,
+        http.request.method = %request.method(),
+        // The template, because a path can have the name of a private repo.
+        http.route = request.extensions().get::<MatchedPath>().map_or("other", MatchedPath::as_str),
+        trace_id = trace_id(&request).map_or_else(|| format!("{:032x}", fastrand::u128(1..)), str::to_owned),
+        span_id = format!("{:016x}", fastrand::u64(1..)),
+        http.response.status_code = field::Empty,
         otel.status_code = field::Empty,
     );
     let answer = async { with_code(next.run(request).await).await }.instrument(span.clone()).await;
-    span.record("status", answer.status().as_u16());
+    span.record("http.response.status_code", answer.status().as_u16());
     answer
 }
 
-/// Turns an error text of another layer, for example the file route or the cross-site check, into a [`Problem`].
+/// Turns an error answer of another layer into a [`Problem`]. Its text goes only to the log.
 async fn with_code(answer: Response) -> Response {
     let status = answer.status();
     if !(status.is_client_error() || status.is_server_error()) || answer.extensions().get::<Reported>().is_some() {
         return answer;
     }
     let (mut parts, body) = answer.into_parts();
-    let text =
-        to_bytes(body, LONGEST).await.map(|text| String::from_utf8_lossy(&text).into_owned()).unwrap_or_default();
-    let text = if text.is_empty() { status.canonical_reason().unwrap_or(FAILED).into() } else { text };
-    let mut answer = Problem::Told(status, text).into_response();
+    let reason = match to_bytes(body, LONGEST).await {
+        Ok(text) => String::from_utf8_lossy(&text).into_owned(),
+        Err(error) => format!("The answer has no readable text: {error}"),
+    };
+    let mut answer = Problem::Layer(status, reason).into_response();
     parts.headers.remove(header::CONTENT_TYPE);
     parts.headers.remove(header::CONTENT_LENGTH);
     answer.headers_mut().extend(parts.headers);
@@ -196,8 +240,8 @@ mod tests {
 
     #[test]
     fn hides_the_reason_of_a_failure() {
-        let (status, text) = Problem::from(rusqlite::Error::InvalidQuery).report();
+        let (status, text) = Problem::NotSaved(anyhow::anyhow!("the disk is full")).report();
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-        assert!(text.contains("not saved") && text.contains(". Code: ") && !text.contains("Query"), "{text}");
+        assert!(text.contains("not saved") && text.contains(". Code: ") && !text.contains("full"), "{text}");
     }
 }

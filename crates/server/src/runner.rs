@@ -115,10 +115,10 @@ impl Runner {
     }
 
     /// Saves the changes of the store.
-    pub fn save(&self) -> rusqlite::Result<()> {
+    pub fn save(&self) -> anyhow::Result<()> {
         let mut database = lock(&self.database);
         let writes = self.engine.store().take_writes();
-        database.save(&writes)
+        Ok(database.save(&writes)?)
     }
 
     /// Gives the engine a fresh token. A failure is not fatal, because the person can sign in later.

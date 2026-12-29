@@ -12,7 +12,7 @@ pub use prs::{Fetched, Inspection, PrName, Review};
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 use self::limits::Limits;
@@ -216,9 +216,19 @@ impl Store {
     }
 
     /// The areas that a person made. `owner` is empty on a server for one person.
+    /// Empty when they are not readable: [`Self::try_areas`] gives the cause.
     #[must_use]
     pub fn areas(&self, owner: &str) -> Vec<Area> {
-        self.docs.get(&format!("areas:{owner}")).unwrap_or_default()
+        self.try_areas(owner).unwrap_or_default()
+    }
+
+    /// The same areas, for a host that reports the cause.
+    ///
+    /// # Errors
+    ///
+    /// When the saved areas are not readable.
+    pub fn try_areas(&self, owner: &str) -> Result<Vec<Area>, ReadError> {
+        self.saved(&format!("areas:{owner}"))
     }
 
     pub fn set_areas(&mut self, owner: &str, areas: &[Area]) {
@@ -231,11 +241,15 @@ impl Store {
     ///
     /// When the saved limits are not readable, so the host can report the cause.
     pub fn limits(&self, owner: &str) -> Result<Limits, ReadError> {
-        let key = format!("limits:{owner}");
-        if !self.docs.has(&key) {
-            return Ok(Limits::new());
+        self.saved(&format!("limits:{owner}"))
+    }
+
+    /// A value that a person saved. A missing one is the default.
+    fn saved<T: DeserializeOwned + Default>(&self, key: &str) -> Result<T, ReadError> {
+        if !self.docs.has(key) {
+            return Ok(T::default());
         }
-        let body: Value = self.docs.get(&key).ok_or(ReadError::NoJson)?;
+        let body: Value = self.docs.get(key).ok_or(ReadError::NoJson)?;
         Ok(serde_json::from_value(body)?)
     }
 
