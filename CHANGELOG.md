@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Set a max for a value on the page. A red siren without sound shows each value that is over its max.
+
 ## 0.12.0
 
 - The server is now one Rust binary. The page, its numbers and its settings stay the same. The first start takes over the data of the older version.

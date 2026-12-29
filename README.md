@@ -62,6 +62,14 @@ An open PR waits at one station. The first match in this list wins:
 The bottleneck is the station with the most waiting PRs. Drafts do not count. An inspection of all open PRs runs every 3 minutes at most.
 The wait starts when the app sees the PR move. For the first look, it starts at the last activity.
 
+## Max values
+
+Select **Set max values** to give a max to a value. When a value is over its max, a red siren turns on its tile or station, and a red bar at the top lists it.
+The siren has no sound. It turns off when the value is at its max or below. An empty field has no max.
+
+You can set a max for the open, stale and opened PRs, the median time to merge, the times from issue to merged PR, and the count and median wait of each station.
+The siren compares the values that the page shows, so the period and the filters change the result.
+
 ## Time span
 
 Choose a preset, **Last…** for any number of minutes, hours, days or weeks, or **From – to…** for exact times. An empty **To** means now.
