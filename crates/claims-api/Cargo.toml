@@ -10,7 +10,7 @@ publish.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-utoipa = "=6.0.0"
+utoipa = "6"
 
 [lints]
 workspace = true

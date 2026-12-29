@@ -8,6 +8,7 @@ pub struct Claim {
     pub repo: String,
     pub number: u64,
     pub branch: String,
+    /// Free text of the caller. The service does not verify it. An agent uses the form `<owner>'s Agent`.
     pub holder: String,
     #[schema(format = DateTime)]
     pub claimed_at: String,
@@ -18,38 +19,28 @@ pub struct Claim {
 }
 
 /// A new claim and its token. The token is returned only here.
-#[derive(Serialize, Deserialize, ToSchema, Debug, Clone, PartialEq)]
+// No `Debug`: a log must never print the token.
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq)]
 pub struct ClaimCreated {
     pub claim: Claim,
     pub token: String,
 }
 
-/// An error answer.
-#[derive(Serialize, Deserialize, ToSchema, Debug, Clone, PartialEq)]
-pub struct Problem {
-    pub code: String,
-    pub message: String,
-    /// Left out when there is no claim. It is never `null`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false)]
-    pub claim: Option<Claim>,
-}
-
 #[derive(Serialize, Deserialize, ToSchema, Debug, Clone, PartialEq)]
 pub struct ClaimRequest {
     pub pr: String,
-    /// Name of the person or agent that holds the claim.
-    #[schema(max_length = 100)]
+    /// Free text of the caller. The service does not verify it. An agent uses the form `<owner>'s Agent`.
+    #[schema(min_length = 1, max_length = 100)]
     pub holder: String,
 }
 
-#[derive(Serialize, Deserialize, ToSchema, Debug, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq)]
 pub struct TokenRequest {
     pub pr: String,
     pub token: String,
 }
 
-#[derive(Serialize, Deserialize, ToSchema, Debug, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq)]
 pub struct StatusRequest {
     pub pr: String,
     pub token: Option<String>,
@@ -73,7 +64,7 @@ pub struct Status {
     pub claim: Option<Claim>,
 }
 
-#[derive(Serialize, Deserialize, ToSchema, Debug, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq)]
 pub struct PushRequest {
     pub repo: String,
     pub refs: Vec<String>,

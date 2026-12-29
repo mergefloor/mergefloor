@@ -26,18 +26,39 @@ const NOT_3_0: &[&str] = &[
     "else",
 ];
 
+/// What a JSON value is in the document. A keyword counts only in a schema.
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    Other,
+    Schema,
+    /// A map whose keys are names (`properties`, `components.schemas`). Its keys are never keywords.
+    NameMap,
+}
+
 /// Lists every 3.1-only part of a document. Empty when the document is 3.0.
 fn not_3_0(v: &Value) -> Vec<String> {
     let mut found = Vec::new();
-    scan(v, "$", &mut found);
+    scan(v, "$", Place::Other, &mut found);
     found
 }
 
-fn scan(v: &Value, at: &str, found: &mut Vec<String>) {
+/// The place of the value under `key`, given the place of its object.
+fn child_place(parent: Place, key: &str) -> Place {
+    if parent == Place::NameMap {
+        return Place::Schema;
+    }
+    match key {
+        "properties" | "schemas" => Place::NameMap,
+        "schema" | "items" | "additionalProperties" | "not" | "allOf" | "anyOf" | "oneOf" => Place::Schema,
+        _ => Place::Other,
+    }
+}
+
+fn scan(v: &Value, at: &str, place: Place, found: &mut Vec<String>) {
     match v {
         Value::Array(a) => {
             for (i, x) in a.iter().enumerate() {
-                scan(x, &format!("{at}[{i}]"), found);
+                scan(x, &format!("{at}[{i}]"), place, found);
             }
         }
         Value::Object(o) => {
@@ -56,14 +77,18 @@ fn scan(v: &Value, at: &str, found: &mut Vec<String>) {
             }
             for (k, x) in o {
                 let path = format!("{at}.{k}");
+                // `examples` is legal in a media type, a parameter and a header. A name in a map is not a keyword.
+                let keyword = NOT_3_0.contains(&k.as_str()) && (k != "examples" || place == Place::Schema);
                 // These names are legal in other places, so only the full path decides.
-                if NOT_3_0.contains(&k.as_str()) || ["$.info.summary", "$.info.license.identifier"].contains(&&*path) {
+                if (keyword && place != Place::NameMap)
+                    || ["$.info.summary", "$.info.license.identifier"].contains(&&*path)
+                {
                     found.push(format!("{at}.{k}"));
                 }
                 if (k == "exclusiveMinimum" || k == "exclusiveMaximum") && x.is_number() {
                     found.push(format!("{at}.{k}: numeric"));
                 }
-                scan(x, &format!("{at}.{k}"), found);
+                scan(x, &path, child_place(place, k), found);
             }
         }
         _ => {}
@@ -125,6 +150,19 @@ fn scan_reports_each_3_1_only_part() {
 #[test]
 fn scan_accepts_a_summary_on_an_operation() {
     assert!(not_3_0(&json!({"paths": {"/x": {"get": {"summary": "x"}}}})).is_empty());
+}
+
+#[test]
+fn scan_accepts_examples_in_a_media_type() {
+    let media = json!({"content": {"application/json": {"schema": {"type": "string"}, "examples": {}}}});
+    assert!(not_3_0(&json!({"requestBody": media})).is_empty());
+}
+
+#[test]
+fn scan_accepts_a_property_named_const() {
+    let doc =
+        json!({"components": {"schemas": {"X": {"type": "object", "properties": {"const": {"type": "string"}}}}}});
+    assert!(not_3_0(&doc).is_empty());
 }
 
 #[test]
@@ -219,6 +257,29 @@ fn state_and_holder_have_their_limits() {
     assert_eq!(schemas["ClaimState"]["enum"], json!(["mine", "other", "none"]));
     assert_eq!(schemas["Status"]["properties"]["state"], json!({"$ref": "#/components/schemas/ClaimState"}));
     assert_eq!(schemas["ClaimRequest"]["properties"]["holder"]["maxLength"], 100);
+    assert_eq!(schemas["ClaimRequest"]["properties"]["holder"]["minLength"], 1);
+}
+
+#[test]
+fn error_code_has_the_ten_names_and_problem_uses_it() {
+    let doc = openapi_3_0();
+    let schemas = &doc["components"]["schemas"];
+    assert_eq!(
+        schemas["ErrorCode"]["enum"],
+        json!([
+            "bad_input",
+            "unauthorized",
+            "account_not_allowed",
+            "no_push_permission",
+            "no_admin_permission",
+            "not_found",
+            "claim_live",
+            "claim_ended",
+            "claim_other",
+            "upstream_failed"
+        ])
+    );
+    assert!(schemas["Problem"]["properties"]["code"].to_string().contains("#/components/schemas/ErrorCode"));
 }
 
 #[test]

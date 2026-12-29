@@ -1,8 +1,9 @@
 //! The eight operations. Each function exists only to carry its `utoipa` path.
 #![allow(dead_code)]
 
+use crate::error::Problem;
 use crate::types::{
-    Claim, ClaimCreated, ClaimRequest, Problem, PushAnswer, PushRequest, Repo, Status, StatusRequest, TokenRequest,
+    Claim, ClaimCreated, ClaimRequest, PushAnswer, PushRequest, Repo, Status, StatusRequest, TokenRequest,
 };
 
 #[utoipa::path(post, path = "/v1/claims", operation_id = "claim",

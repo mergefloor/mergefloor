@@ -20,6 +20,7 @@
             "type": "string"
           },
           "holder": {
+            "description": "Free text of the caller. The service does not verify it. An agent uses the form `<owner>'s Agent`.",
             "type": "string"
           },
           "number": {
@@ -65,8 +66,9 @@
       "ClaimRequest": {
         "properties": {
           "holder": {
-            "description": "Name of the person or agent that holds the claim.",
+            "description": "Free text of the caller. The service does not verify it. An agent uses the form `<owner>'s Agent`.",
             "maxLength": 100,
+            "minLength": 1,
             "type": "string"
           },
           "pr": {
@@ -88,6 +90,22 @@
         ],
         "type": "string"
       },
+      "ErrorCode": {
+        "description": "The code of an error answer. Each code has one HTTP status:\n\n- `bad_input`: 400, the request is not valid.\n- `unauthorized`: 401, the login key is missing or not valid.\n- `account_not_allowed`: 403, the service does not serve this account.\n- `no_push_permission`: 403, the caller cannot push to the repo.\n- `no_admin_permission`: 403, the caller is not an administrator of the repo.\n- `not_found`: 404, the pull request, repo or owner does not exist, or the GitHub App does not cover it.\n- `claim_live`: 409, on a new claim another claim holds the pull request.\n- `claim_ended`: 409, on a renew the claim of this token ended.\n- `claim_other`: 409, on a release another claim holds the pull request.\n- `upstream_failed`: 502, GitHub or the store failed.",
+        "enum": [
+          "bad_input",
+          "unauthorized",
+          "account_not_allowed",
+          "no_push_permission",
+          "no_admin_permission",
+          "not_found",
+          "claim_live",
+          "claim_ended",
+          "claim_other",
+          "upstream_failed"
+        ],
+        "type": "string"
+      },
       "Problem": {
         "description": "An error answer.",
         "properties": {
@@ -100,9 +118,15 @@
             "description": "Left out when there is no claim. It is never `null`."
           },
           "code": {
-            "type": "string"
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ErrorCode"
+              }
+            ],
+            "description": "The code. A program decides on this value and on the status, not on the message."
           },
           "message": {
+            "description": "What happened, the cause, and the next step, in words for a person.",
             "type": "string"
           }
         },
