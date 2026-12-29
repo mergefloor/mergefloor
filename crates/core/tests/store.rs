@@ -1,5 +1,7 @@
 mod common;
 
+use std::cell::RefCell;
+
 use common::NOW;
 use mergefloor_core::{
     Millis,
@@ -63,7 +65,7 @@ fn reload(writes: Vec<Write>) -> Store {
             Write::DeleteDoc { .. } | Write::DeleteBlocks { .. } => {}
         }
     }
-    Store::load(docs, blocks).unwrap()
+    Store::load(docs, blocks, |key, error| panic!("{key}: {error}")).unwrap()
 }
 
 #[test]
@@ -76,6 +78,20 @@ fn a_new_store_from_the_saved_rows_gives_the_same_data() {
     assert_eq!(prs(&new).len(), 2);
     assert_eq!(prs(&new), prs(&old));
     assert!(new.take_writes().is_empty() && old.take_writes().is_empty());
+}
+
+#[test]
+fn tells_the_host_once_about_areas_that_are_not_readable() {
+    thread_local!(static TOLD: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) });
+    let docs = [("areas:7".to_owned(), r#"{"old":1}"#.to_owned()), ("areas:8".to_owned(), "[]".to_owned())];
+    let store = Store::load(docs, [], |key, error| TOLD.with_borrow_mut(|told| told.push(format!("{key}: {error}"))));
+    let store = store.unwrap();
+    assert!(store.areas("7").is_empty() && store.areas("7").is_empty());
+    // A readable value and a missing value are not a problem.
+    assert!(store.areas("8").is_empty() && store.areas("9").is_empty());
+    let told = TOLD.take();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].starts_with("areas:7: invalid type"), "{told:?}");
 }
 
 #[test]

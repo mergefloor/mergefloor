@@ -5,7 +5,7 @@ mod docs;
 mod entries;
 mod prs;
 
-pub use docs::Docs;
+pub use docs::{Docs, Report};
 pub use entries::{Entries, Entry};
 pub use prs::{Fetched, Inspection, PrName, Review};
 
@@ -88,6 +88,7 @@ pub struct Store {
 
 impl Store {
     /// Makes the store from the saved rows: `(key, body)` of the docs, and the bodies of the blocks.
+    /// `report` gets each doc that is not readable, at its first read.
     ///
     /// # Errors
     ///
@@ -95,8 +96,9 @@ impl Store {
     pub fn load(
         docs: impl IntoIterator<Item = (String, String)>,
         blocks: impl IntoIterator<Item = String>,
+        report: Report,
     ) -> serde_json::Result<Self> {
-        let docs = Docs::new(docs);
+        let docs = Docs::new(docs, report);
         let repos: Vec<Repo> = docs.get(REPOS).unwrap_or_default();
         let entries = Entries::load(blocks)?;
         let repos = repos.into_iter().map(|repo| (repo.tracked.name.clone(), repo)).collect();

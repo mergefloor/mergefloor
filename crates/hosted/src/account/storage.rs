@@ -10,7 +10,7 @@ use mergefloor_core::{
 use mergefloor_github::{Engine, GitHub, Pace, now};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use worker::SqlStorageValue;
+use worker::{SqlStorageValue, console_error};
 
 use super::{AccountData, Answer, OWNER, SCHEDULE, Schedule, ok};
 use crate::problem::Result;
@@ -25,6 +25,11 @@ pub(super) struct Rows {
     day: Millis,
     read: usize,
     written: usize,
+}
+
+fn report_unreadable(key: &str, reason: &serde_json::Error) {
+    let reason = reason.to_string();
+    console_error!("{}", json!({ "event": "saved_value_not_readable", "key": key, "reason": reason }));
 }
 
 impl AccountData {
@@ -54,7 +59,7 @@ impl AccountData {
         let docs: Vec<Doc> = self.execute("SELECT key, body FROM docs", Vec::new())?;
         let blocks: Vec<Block> = self.execute("SELECT body FROM blocks", Vec::new())?;
         let docs = docs.into_iter().map(|doc| (doc.key, doc.body));
-        let store = Store::load(docs, blocks.into_iter().map(|block| block.body))?;
+        let store = Store::load(docs, blocks.into_iter().map(|block| block.body), report_unreadable)?;
         let engine = Arc::new(Engine::new(GitHub::default(), store, Pace::WORKER));
         *self.engine.borrow_mut() = Some(engine.clone());
         Ok(engine)
@@ -75,7 +80,9 @@ impl AccountData {
         if read(OWNER)?.is_empty() {
             return Ok(None);
         }
-        let schedule = read(SCHEDULE)?.pop().and_then(|doc| serde_json::from_str(&doc.body).ok());
+        let schedule = read(SCHEDULE)?.pop().and_then(|doc| {
+            serde_json::from_str(&doc.body).inspect_err(|reason| report_unreadable(SCHEDULE, reason)).ok()
+        });
         Ok(Some(schedule.unwrap_or_default()))
     }
 

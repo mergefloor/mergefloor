@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use mergefloor_core::store::{SCHEMA, Store, Write};
 use rusqlite::{Connection, params};
+use tracing::error;
 
 use crate::legacy;
 
@@ -25,6 +26,10 @@ fn make_folder(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.recursive(true).create(folder)
+}
+
+fn report_unreadable(key: &str, reason: &serde_json::Error) {
+    error!(event = "saved_value_not_readable", key, %reason);
 }
 
 impl Database {
@@ -55,7 +60,7 @@ impl Database {
         let docs: Vec<_> = docs.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<_, _>>()?;
         let mut blocks = self.0.prepare("SELECT body FROM blocks")?;
         let blocks: Vec<String> = blocks.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
-        Ok(Store::load(docs, blocks)?)
+        Ok(Store::load(docs, blocks, report_unreadable)?)
     }
 
     /// Saves all writes, or none of them.
