@@ -182,7 +182,9 @@ where
     drain(stream).await;
     let text = error.to_string();
     let mut band = Vec::new();
-    if band_to_write(Channel::Error, text.as_bytes(), &mut band).is_err() || flush_to_write(&mut band).is_err() {
+    let written = band_to_write(Channel::Error, text.as_bytes(), &mut band).and_then(|_| flush_to_write(&mut band));
+    if let Err(cause) = written {
+        tracing::warn!(error = %cause.with_cause(), "could not write the reason of a failed push for git");
         return error.into_response();
     }
     result(band)
@@ -244,7 +246,10 @@ fn refusal(push: &Push, reason: &Reason) -> Response {
     }
     match report(push, &reason.to_string()) {
         Ok(out) => result(out),
-        Err(_) => Error::Refused(reason.clone()).into_response(),
+        Err(cause) => {
+            tracing::warn!(error = %cause.with_cause(), "could not write the report of a refused push");
+            Error::Refused(reason.clone()).into_response()
+        }
     }
 }
 

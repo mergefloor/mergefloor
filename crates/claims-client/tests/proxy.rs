@@ -293,7 +293,7 @@ async fn an_early_ended_push_gets_a_band_three_answer_that_says_not_complete() {
     let answer = raw(port, &raw_post(port, RECEIVE, partial)).await;
     assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
     assert!(
-        answer.contains("The push request ended before the end of its command list. Run the push again."),
+        answer.contains("The push request ended before the end of its list of branches and tags. Run the push again."),
         "{answer}"
     );
     assert!(seen.lock().unwrap().is_empty());
@@ -312,7 +312,10 @@ async fn malformed_push_bodies_get_a_band_three_answer_and_no_upstream_request()
     ];
     for body in bodies {
         let text = band_three(post(port, RECEIVE, body.into_bytes()).await).await;
-        assert!(text.contains("The proxy could not read the command list of the push. Update git"), "{text}");
+        assert!(
+            text.contains("The proxy could not read the list of branches and tags of the push. Update git"),
+            "{text}"
+        );
     }
     assert!(seen.lock().unwrap().is_empty());
     assert!(log.lock().unwrap().is_empty());
@@ -325,7 +328,7 @@ async fn more_than_one_mebibyte_of_commands_gets_a_band_three_answer_that_names_
     let line = pkt(&format!("{OLD} {NEW} refs/heads/x\n"));
     let body = line.repeat((1 << 20) / line.len() + 2).into_bytes();
     let text = band_three(post(port, RECEIVE, body).await).await;
-    assert!(text.contains("1 MiB") && text.contains("Push fewer refs at a time."), "{text}");
+    assert!(text.contains("1 MiB") && text.contains("Push fewer of them at a time."), "{text}");
     assert!(seen.lock().unwrap().is_empty());
 }
 
@@ -366,6 +369,6 @@ async fn a_malformed_push_with_a_large_body_still_gets_its_full_answer() {
     body.extend(vec![0u8; 2 << 20]);
     let answer = raw(port, &raw_post(port, RECEIVE, &body)).await;
     assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{}", &answer[..answer.len().min(200)]);
-    assert!(answer.contains("The proxy could not read the command list of the push"));
+    assert!(answer.contains("The proxy could not read the list of branches and tags of the push"));
     assert!(seen.lock().unwrap().is_empty());
 }

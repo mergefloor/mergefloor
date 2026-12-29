@@ -208,7 +208,7 @@ async fn a_push_over_one_mebibyte_of_commands_fails_with_the_reason() {
     args.extend(refspecs.iter().map(String::as_str));
     let push = rig.git(&rig.work(), &args).await;
     assert!(!push.status.success());
-    assert!(stderr(&push).contains("Push fewer refs at a time"), "{}", stderr(&push));
+    assert!(stderr(&push).contains("Push fewer of them at a time"), "{}", stderr(&push));
     // The command list never completed, so no claim check ran and only the empty probe may reach the server.
     assert!(rig.claims.checks.lock().unwrap().is_empty());
     assert!(receive_posts(&rig.seen) <= 1);

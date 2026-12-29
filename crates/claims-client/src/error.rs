@@ -38,11 +38,11 @@ pub enum Error {
     Key,
     #[error("A compressed push is not accepted, send it without Content-Encoding")]
     Encoding,
-    #[error("The command list of the push is over the 1 MiB limit. Push fewer refs at a time.")]
+    #[error("The list of branches and tags of the push is over the 1 MiB limit. Push fewer of them at a time.")]
     TooLarge,
-    #[error("The push request ended before the end of its command list. Run the push again.")]
+    #[error("The push request ended before the end of its list of branches and tags. Run the push again.")]
     Incomplete,
-    #[error("The proxy could not read the command list of the push. Update git, then run the push again.")]
+    #[error("The proxy could not read the list of branches and tags of the push. Update git, then run the push again.")]
     Malformed,
     #[error("The push request body could not be read: {}. Run the push again.", .0.with_cause())]
     Body(#[source] axum::Error),
@@ -50,7 +50,7 @@ pub enum Error {
     Path,
     #[error("GitHub does not answer: {}. Run the push again.", .0.with_cause())]
     Unreachable(#[source] reqwest::Error),
-    #[error("The answer of GitHub stopped: {}. Run the push again.", .0.with_cause())]
+    #[error("The answer of GitHub stopped: {}. The push may be complete. Run `git fetch`, then push again if it is not.", .0.with_cause())]
     Answer(#[source] reqwest::Error),
     #[error("The push was refused: {0}")]
     Refused(Reason),
