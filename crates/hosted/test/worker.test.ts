@@ -80,6 +80,9 @@ test('limits belong to one person', async () => {
   assert.equal(put.status, 200)
   assert.deepEqual(JSON.parse((await ada.dashboard()).text).limits, { 'total.open': 1 })
   assert.deepEqual(JSON.parse((await bob.dashboard()).text).limits, {})
+  const refused = await ada.go('/api/limits', { method: 'PUT', body: '{', headers: { 'content-type': 'application/json' } })
+  assert.equal(refused.status, 400)
+  assert.match((await refused.json()).error, /not valid JSON/)
 })
 
 test('one customer never gets the data of another, also with the id of the other account', async () => {

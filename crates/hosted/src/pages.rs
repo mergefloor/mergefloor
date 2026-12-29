@@ -2,7 +2,7 @@
 
 use axum::{
     Form, Json, Router,
-    extract::{FromRef, FromRequestParts, Query, State},
+    extract::{FromRef, FromRequestParts, Query, State, rejection::JsonRejection},
     http::{HeaderValue, StatusCode, header, request::Parts},
     middleware::map_response,
     response::{Html, IntoResponse, Redirect, Response},
@@ -272,8 +272,13 @@ async fn set_areas(State(app): State<App>, person: SignedIn, body: Option<Json<V
 }
 
 #[worker::send]
-async fn set_limits(State(app): State<App>, person: SignedIn, body: Option<Json<Value>>) -> Result<Response> {
-    let limits = body.map(|Json(limits)| limits).unwrap_or_default();
+async fn set_limits(
+    State(app): State<App>,
+    person: SignedIn,
+    body: std::result::Result<Json<Value>, JsonRejection>,
+) -> Result<Response> {
+    let Json(limits) =
+        body.map_err(|rejection| Problem::refused(rejection.status(), "The request is not valid JSON. Send JSON"))?;
     person.ask(&app, Command::SetLimits { asker: person.asker(), limits }).await
 }
 
