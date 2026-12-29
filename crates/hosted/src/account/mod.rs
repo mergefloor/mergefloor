@@ -14,6 +14,7 @@ use mergefloor_core::{
     Millis,
     repos::read_areas,
     span::{DAY, MINUTE},
+    store::limits::read_limits,
 };
 use mergefloor_github::{Engine, Error, GitHub, InstallationToken, Next, Pace, now};
 use serde::{Deserialize, Serialize};
@@ -141,6 +142,17 @@ impl AccountData {
                 engine.set_areas(&asker.user.to_string(), &areas);
                 self.save(&engine)?;
                 ok(&areas)
+            }
+            Command::SetLimits { asker, limits } => {
+                self.visible_repos(&engine, &asker).await?;
+                let limits =
+                    read_limits(&limits).map_err(|e| Problem::refused(StatusCode::BAD_REQUEST, e.to_string()))?;
+                if self.is_over_limit(&engine, now()) {
+                    return Err(over_limit());
+                }
+                engine.store().set_limits(&asker.user.to_string(), &limits);
+                self.save(&engine)?;
+                ok(&limits)
             }
             Command::Refresh { asker } => self.refresh(&engine, &asker).await,
             Command::Forget { user } => {

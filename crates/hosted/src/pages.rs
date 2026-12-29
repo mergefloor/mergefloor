@@ -2,7 +2,7 @@
 
 use axum::{
     Form, Json, Router,
-    extract::{FromRef, FromRequestParts, Query, State},
+    extract::{FromRef, FromRequestParts, Query, State, rejection::JsonRejection},
     http::{HeaderValue, StatusCode, header, request::Parts},
     middleware::map_response,
     response::{Html, IntoResponse, Redirect, Response},
@@ -59,6 +59,7 @@ pub fn router(env: Env) -> worker::Result<Router> {
         .route("/api/me", get(me))
         .route("/api/dashboard", get(dashboard))
         .route("/api/areas", put(set_areas))
+        .route("/api/limits", put(set_limits))
         .route("/api/sync", post(sync))
         .route("/webhooks/github", post(webhook::receive))
         .with_state(App { env: Arc::new(env), key })
@@ -268,6 +269,17 @@ async fn dashboard(
 async fn set_areas(State(app): State<App>, person: SignedIn, body: Option<Json<Value>>) -> Result<Response> {
     let areas = body.map(|Json(areas)| areas).unwrap_or_default();
     person.ask(&app, Command::SetAreas { asker: person.asker(), areas }).await
+}
+
+#[worker::send]
+async fn set_limits(
+    State(app): State<App>,
+    person: SignedIn,
+    body: std::result::Result<Json<Value>, JsonRejection>,
+) -> Result<Response> {
+    let Json(limits) =
+        body.map_err(|rejection| Problem::refused(rejection.status(), "The request is not valid JSON. Send JSON"))?;
+    person.ask(&app, Command::SetLimits { asker: person.asker(), limits }).await
 }
 
 #[worker::send]

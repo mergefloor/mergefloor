@@ -31,6 +31,8 @@
     </section>
 
     <div id="content" hidden>
+      <div id="alarms" role="alert" hidden></div>
+      <div id="notices" class="bad" role="alert"></div>
       <div class="filters" role="group" aria-label="Filters">
         <label>Period
           <select id="window">
@@ -69,6 +71,7 @@
           <input id="filter" type="search" list="filter-options" placeholder="my-org/*, me/tool-*" autocomplete="off" spellcheck="false">
           <datalist id="filter-options"></datalist>
         </label>
+        <button id="edit-limits">Set max values</button>
         <p id="span-error" class="bad" role="alert" hidden></p>
         <div id="chips" role="group" aria-label="Pattern filters"></div>
       </div>
@@ -174,6 +177,16 @@
       <p id="areas-state" role="alert" class="bad"></p>
       <p id="areas-topics" class="sub"></p>
       <p id="areas-rest" class="sub"></p>
+      <button class="primary">Save</button>
+    </form>
+  </dialog>
+
+  <dialog id="limits" aria-labelledby="limits-title">
+    <div class="card-head"><h2 id="limits-title">Set max values</h2><button id="limits-close">Cancel</button></div>
+    <p class="sub">A red siren without sound shows each value that is over its max. An empty field has no max. The values depend on the period and the filters of the page.</p>
+    <form id="limits-form">
+      <div id="limits-rows"></div>
+      <p id="limits-state" role="alert" class="bad"></p>
       <button class="primary">Save</button>
     </form>
   </dialog>

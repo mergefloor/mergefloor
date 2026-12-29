@@ -1,6 +1,6 @@
-const $ = (id) => document.getElementById(id)
-const HOUR = 3_600_000
-const DAY = 24 * HOUR
+import { $, DAY, HOUR, STATIONS, api, duration, el, isHosted } from './common.js'
+import { openLimits, renderAlarms, renderNotices, saveLimits } from './limits.js'
+
 const REFRESH_MS = 60_000
 const REPO_ROWS = 25
 const TICKER_ITEMS = 30
@@ -26,8 +26,6 @@ function canBeLive() {
   return span !== null && (['1h', '24h'].includes(span.window) || span.last <= DAY)
 }
 let liveOn = false
-/** The hosted version has a sign-in, and asks for new data instead of a stream. */
-const isHosted = document.documentElement.dataset.mode === 'hosted'
 const HOSTED_LIVE_MS = 20_000
 const isLive = () => liveOn && canBeLive()
 
@@ -62,33 +60,8 @@ let requestId = 0
 let typing
 let sort = { key: 'rate', down: true }
 
-/** Makes an element. Text goes through textContent, because PR titles are untrusted. */
-function el(tag, props = {}, ...children) {
-  const node = document.createElement(tag)
-  for (const [k, v] of Object.entries(props)) {
-    if (k in node) node[k] = v
-    else node.setAttribute(k, v)
-  }
-  node.append(...children.filter((c) => c !== null && c !== undefined))
-  return node
-}
-
-function duration(ms) {
-  if (ms === null) return '–'
-  if (ms < HOUR) return `${Math.max(1, Math.round(ms / 60_000))} min`
-  if (ms < 2 * DAY) return `${(ms / HOUR).toFixed(1)} h`
-  return `${(ms / DAY).toFixed(1)} d`
-}
 const ago = (t) => (t === null ? 'Never' : `${duration(data.now - t)} ago`)
 const rate = (n) => (n === 0 ? '0' : n < 0.1 ? n.toFixed(3) : n < 10 ? n.toFixed(2) : n.toFixed(1))
-
-async function api(path, options) {
-  const res = await fetch(path, options)
-  const body = res.headers.get('content-type')?.includes('json') ? await res.json() : null
-  if (res.status === 401 && isHosted) location.reload()
-  if (!res.ok) throw new Error(body?.error ?? `Request failed (${res.status})`)
-  return body
-}
 
 async function refresh() {
   const id = ++requestId
@@ -134,6 +107,8 @@ function render() {
   lastRates = new Map(data.repos.map((r) => [r.name, r.current.merged]))
   renderPrs()
   renderHeadingInfo()
+  renderAlarms(data)
+  renderNotices(data)
   showLinked()
 }
 
@@ -611,6 +586,7 @@ function showStation(key, repo) {
   renderLine()
   renderPrs()
   renderHeadingInfo()
+  renderAlarms(data)
   if (key) $('pr-card').scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 
@@ -637,17 +613,6 @@ function renderPrs() {
   if (list.length > shown.length) rows.push(el('tr', {}, el('td', { className: 'sub', textContent: `The table shows the ${shown.length} oldest.` })))
   const head = ['PR', 'Waits at', 'Wait', 'No activity', 'Age'].map((textContent, i) => el('th', { className: i > 1 ? 'num' : '', textContent }))
   $('stale-table').replaceChildren(el('thead', {}, el('tr', {}, ...head)), el('tbody', {}, ...rows))
-}
-
-const STATIONS = {
-  work: { label: 'In work', hint: 'Draft PRs', does: 'are drafts' },
-  ci: { label: 'CI', hint: 'Checks run now', does: 'wait for CI to finish' },
-  review: { label: 'Review', hint: 'A review is required', does: 'wait for a review' },
-  ready: { label: 'Ready to merge', hint: 'No check, review or conflict blocks the merge', does: 'are ready, and wait for a merge' },
-  conflict: { label: 'Conflicts', hint: 'The branch needs a rebase', does: 'have conflicts, and need a rebase' },
-  ciFailed: { label: 'CI failed', hint: 'A check is red', does: 'have failed checks' },
-  changes: { label: 'Changes requested', hint: 'The review asks for changes', does: 'need the changes from a review' },
-  unknown: { label: 'Not inspected', hint: 'The next inspection finds the station', does: 'wait for an inspection' },
 }
 
 function renderLine() {
@@ -955,6 +920,9 @@ $('edit-areas').onclick = openAreas
 $('areas-close').onclick = () => $('areas').close()
 $('areas-add').onclick = () => { const row = areaRow(); $('areas-rows').append(row); row.querySelector('input').focus() }
 $('areas-form').onsubmit = saveAreas
+$('edit-limits').onclick = () => openLimits(data)
+$('limits-close').onclick = () => $('limits').close()
+$('limits-form').onsubmit = async (event) => { if (await saveLimits(event)) refresh() }
 $('show-stale').onclick = () => showStation(null)
 $('more').onclick = () => { showAll = !showAll; renderRepos(); renderHeadingInfo() }
 $('ticker-pause').onclick = () => {
