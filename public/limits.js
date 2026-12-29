@@ -51,13 +51,16 @@ export function renderAlarms(data) {
 
   const banner = $('alarms')
   const texts = over.map((m) => `${m.label}: ${show(m.value, m)}, max ${show(m.max, m)}`)
-  const key = texts.join('\n')
+  const key = over.map((m) => m.path).join()
   // The same alarms stay in place, so a screen reader does not say them again and the focus stays.
-  if (banner.dataset.key === key) return
+  if (banner.dataset.key === key) {
+    banner.querySelectorAll('button').forEach((button, i) => { button.textContent = texts[i] })
+    return
+  }
   banner.dataset.key = key
   banner.hidden = !over.length
   const links = over.map((m, i) => el('button', { textContent: texts[i], title: 'Show this value', onclick: () => boxesOf(m.place)[0]?.scrollIntoView({ block: 'center' }) }))
-  banner.replaceChildren(siren(), el('strong', { textContent: `${over.length} over max` }), el('div', {}, ...links))
+  banner.replaceChildren(siren(), el('strong', { textContent: `${over.length} over max` }), el('div', { 'aria-live': 'off' }, ...links))
 }
 
 export function openLimits(data) {
