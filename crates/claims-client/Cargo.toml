@@ -1,0 +1,21 @@
+[package]
+name = "mergefloor-claims-client"
+description = "The git push proxy of the MergeFloor claims service"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+axum = { version = "0.8", features = ["http1", "tokio"] }
+futures-util.workspace = true
+reqwest = { workspace = true, features = ["rustls", "stream"] }
+tokio = { version = "1", features = ["net"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full"] }
+
+[lints]
+workspace = true

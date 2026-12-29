@@ -1,0 +1,127 @@
+//! Real `git push` runs through the proxy to a real `git http-backend`, for pushes that pass.
+//! The claim token must reach the proxy, and must never reach the server.
+
+mod common;
+
+use common::{LOCKED, TOKEN, receive_posts, rig, stderr};
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_branch_without_a_claim_passes_without_a_token() {
+    let rig = rig("no-claim").await;
+    let commit = rig.commit(&rig.work(), "data.bin", 1024, 7).await;
+    let push = rig.git(&rig.work(), &["push", &rig.proxy_url, "HEAD:refs/heads/free"]).await;
+    assert!(push.status.success(), "{}", stderr(&push));
+    assert_eq!(rig.server_ref("refs/heads/free").await.as_deref(), Some(commit.as_str()));
+    let checks = rig.claims.checks.lock().unwrap().clone();
+    assert_eq!(checks, [(vec!["refs/heads/free".to_string()], None::<String>)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_nine_mb_push_with_a_token_passes_and_the_token_stays_home() {
+    let rig = rig("nine-mb").await;
+    let commit = rig.commit(&rig.work(), "data.bin", 9 * 1024 * 1024, 11).await;
+    let extra = format!("http.extraHeader=X-Claim: {TOKEN}");
+    let push = rig.git(&rig.work(), &["-c", extra.as_str(), "push", &rig.proxy_url, &format!("HEAD:{LOCKED}")]).await;
+    assert!(push.status.success(), "{}", stderr(&push));
+    assert_eq!(rig.server_ref(LOCKED).await.as_deref(), Some(commit.as_str()));
+    let last = rig.claims.checks.lock().unwrap().last().cloned();
+    assert_eq!(last.map(|(_, token)| token), Some(Some(TOKEN.to_owned())));
+    // Git sends an empty `0000` probe POST before a body larger than http.postBuffer, then the pack.
+    assert!(receive_posts(&rig.seen) >= 1);
+    let seen = rig.seen.lock().unwrap();
+    assert!(seen.iter().any(|(path, _)| path.ends_with("info/refs")), "the GET reached the server");
+    for (path, headers) in seen.iter() {
+        assert!(headers.get("x-claim").is_none(), "x-claim reached the server on {path}");
+        assert!(
+            headers.values().all(|value| !value.as_bytes().windows(TOKEN.len()).any(|w| w == TOKEN.as_bytes())),
+            "token reached the server on {path}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_in_one_worktree_passes_and_a_second_worktree_without_it_is_refused() {
+    let rig = rig("worktree").await;
+    let work = rig.work();
+    assert!(rig.git(&work, &["config", "extensions.worktreeConfig", "true"]).await.status.success());
+    rig.commit(&work, "data.bin", 1024, 21).await;
+    // Git copies worktree config into a worktree added later, so the token goes in after `worktree add`.
+    let second = rig.dir.join("second");
+    let added = rig.git(&work, &["worktree", "add", "-q", "-b", "other", second.to_str().unwrap()]).await;
+    assert!(added.status.success(), "{}", stderr(&added));
+    rig.commit(&second, "second.bin", 512, 22).await;
+    let key = format!("http.{}.extraHeader", rig.proxy_url);
+    let value = format!("X-Claim: {TOKEN}");
+    let set = rig.git(&work, &["config", "--worktree", key.as_str(), value.as_str()]).await;
+    assert!(set.status.success(), "{}", stderr(&set));
+
+    let first = rig.git(&work, &["push", &rig.proxy_url, &format!("HEAD:{LOCKED}")]).await;
+    assert!(first.status.success(), "{}", stderr(&first));
+    let refused = rig.git(&second, &["push", &rig.proxy_url, &format!("HEAD:{LOCKED}")]).await;
+    assert!(!refused.status.success());
+    assert!(stderr(&refused).contains("claimed by another session"), "{}", stderr(&refused));
+    let last = rig.claims.checks.lock().unwrap().last().cloned();
+    assert_eq!(last.map(|(_, token)| token), Some(None));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_from_a_shallow_clone_passes() {
+    let rig = rig("shallow").await;
+    let base = rig.commit(&rig.work(), "data.bin", 1024, 31).await;
+    let seeded = rig.git(&rig.work(), &["push", rig.bare.to_str().unwrap(), "HEAD:refs/heads/free"]).await;
+    assert!(seeded.status.success(), "{}", stderr(&seeded));
+
+    let clone = rig.dir.join("shallow");
+    let cloned = rig
+        .git(&rig.dir, &["clone", "-q", "--depth", "1", "--branch", "free", &rig.backend_url, clone.to_str().unwrap()])
+        .await;
+    assert!(cloned.status.success(), "{}", stderr(&cloned));
+    let next = rig.commit(&clone, "next.bin", 1024, 32).await;
+
+    let push = rig.git(&clone, &["push", &rig.proxy_url, "HEAD:refs/heads/free"]).await;
+    assert!(push.status.success(), "{}", stderr(&push));
+    assert_eq!(rig.server_ref("refs/heads/free").await.as_deref(), Some(next.as_str()));
+    assert_eq!(rig.claims.checks.lock().unwrap()[0].0, ["refs/heads/free"]);
+    assert_ne!(base, next);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_hundred_refs_in_one_push_make_one_check_and_one_upstream_post() {
+    let rig = rig("many-refs").await;
+    let commit = rig.commit(&rig.work(), "data.bin", 1024, 41).await;
+    let refspecs: Vec<String> = (0..100).map(|i| format!("HEAD:refs/heads/free-{i}")).collect();
+    let mut args = vec!["push", rig.proxy_url.as_str()];
+    args.extend(refspecs.iter().map(String::as_str));
+    let push = rig.git(&rig.work(), &args).await;
+    assert!(push.status.success(), "{}", stderr(&push));
+    let (checks, refs) = {
+        let checks = rig.claims.checks.lock().unwrap();
+        (checks.len(), checks.first().map_or(0, |(refs, _)| refs.len()))
+    };
+    assert_eq!(checks, 1);
+    assert_eq!(refs, 100);
+    assert_eq!(receive_posts(&rig.seen), 1);
+    assert_eq!(rig.server_ref("refs/heads/free-99").await.as_deref(), Some(commit.as_str()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fetch_goes_direct_when_the_push_rule_points_at_the_proxy() {
+    let rig = rig("fetch").await;
+    rig.commit(&rig.work(), "data.bin", 1024, 51).await;
+    let seeded = rig.git(&rig.work(), &["push", rig.bare.to_str().unwrap(), "HEAD:refs/heads/free"]).await;
+    assert!(seeded.status.success(), "{}", stderr(&seeded));
+
+    let clone = rig.dir.join("clone");
+    let cloned = rig.git(&rig.dir, &["clone", "-q", &rig.backend_url, clone.to_str().unwrap()]).await;
+    assert!(cloned.status.success(), "{}", stderr(&cloned));
+    // The push rule points at a port with no listener. A fetch that used it would fail.
+    let unused_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let rule = format!("url.http://{unused_port}/o/r.git.pushInsteadOf");
+    let set = rig.git(&clone, &["config", rule.as_str(), &rig.backend_url]).await;
+    assert!(set.status.success(), "{}", stderr(&set));
+
+    let fetched = rig.git(&clone, &["fetch", "-q", "origin"]).await;
+    assert!(fetched.status.success(), "{}", stderr(&fetched));
+    assert!(rig.claims.checks.lock().unwrap().is_empty());
+    assert_eq!(receive_posts(&rig.seen), 0);
+}
