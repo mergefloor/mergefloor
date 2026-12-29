@@ -795,7 +795,7 @@
                 }
               }
             },
-            "description": "The caller is not an administrator."
+            "description": "The caller has no access to the owner."
           },
           "404": {
             "content": {

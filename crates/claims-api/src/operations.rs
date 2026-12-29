@@ -80,7 +80,7 @@ pub fn check_push() {}
         (status = 200, description = "Repositories and whether claims are enabled.", body = [Repo]),
         (status = 400, description = "Invalid request.", body = Problem),
         (status = 401, description = "Missing or invalid login key.", body = Problem),
-        (status = 403, description = "The caller is not an administrator.", body = Problem),
+        (status = 403, description = "The caller has no access to the owner.", body = Problem),
         (status = 404, description = "Owner not found, or the App does not cover it.", body = Problem),
         (status = 502, description = "GitHub did not answer.", body = Problem)))]
 pub fn list_repos() {}
