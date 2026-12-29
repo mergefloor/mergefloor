@@ -135,15 +135,19 @@ async fn post(port: u16, path: &str, body: Vec<u8>) -> reqwest::Response {
 }
 
 /// Sends raw request bytes and returns the answer. A reset after the answer is not an error.
+/// The write half stays open until the answer is read, so the server never sees an early end of the request.
 async fn raw(port: u16, request: &[u8]) -> String {
     let stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let (mut reader, mut writer) = stream.into_split();
-    let request = request.to_vec();
-    tokio::spawn(async move {
-        let _ = writer.write_all(&request).await;
-    });
-    let mut answer = Vec::new();
-    let _ = reader.read_to_end(&mut answer).await;
+    let write = async {
+        let _ = writer.write_all(request).await;
+    };
+    let read = async {
+        let mut answer = Vec::new();
+        let _ = reader.read_to_end(&mut answer).await;
+        answer
+    };
+    let ((), answer) = tokio::join!(write, read);
     String::from_utf8_lossy(&answer).into_owned()
 }
 
@@ -341,4 +345,29 @@ async fn a_shallow_line_passes_and_the_check_gets_only_the_refs() {
     assert_eq!(post(port, RECEIVE, body).await.status(), 200);
     assert_eq!(fake.checks()[0].1, ["refs/heads/main"]);
     assert_eq!(upstream_seen.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_forbidden_push_with_a_large_body_still_gets_its_full_403() {
+    let (url, upstream_seen) = upstream().await;
+    let fake = Fake::default();
+    let port = start(fake.clone(), None, &url).await;
+    let body = vec![b'x'; 8 * 1024 * 1024];
+    let answer = raw(port, &raw_post(port, "/o/r.git/HEAD", &body)).await;
+    assert!(answer.starts_with("HTTP/1.1 403 Forbidden\r\n"), "{answer}");
+    assert!(upstream_seen.lock().unwrap().is_empty());
+    assert!(fake.checks().is_empty());
+}
+
+#[tokio::test]
+async fn a_malformed_push_with_a_large_body_still_gets_its_full_400() {
+    let (url, upstream_seen) = upstream().await;
+    let fake = Fake::default();
+    let port = start(fake.clone(), None, &url).await;
+    let mut body = pkt("abc def refs/heads/main\n").into_bytes();
+    body.extend(vec![b'x'; 8 * 1024 * 1024]);
+    let answer = raw(port, &raw_post(port, RECEIVE, &body)).await;
+    assert!(answer.starts_with("HTTP/1.1 400 Bad Request\r\n"), "{answer}");
+    assert!(upstream_seen.lock().unwrap().is_empty());
+    assert!(fake.checks().is_empty());
 }

@@ -68,12 +68,15 @@ async fn handle<C: Claims>(State(proxy): State<Arc<Proxy<C>>>, request: Request)
     let (parts, body) = request.into_parts();
     let host = format!("127.0.0.1:{}", proxy.port);
     if parts.headers.get(header::HOST).and_then(|v| v.to_str().ok()) != Some(host.as_str()) {
+        drain(&mut body.into_data_stream()).await;
         return text(StatusCode::FORBIDDEN, "host not allowed");
     }
     if parts.headers.contains_key(header::ORIGIN) {
+        drain(&mut body.into_data_stream()).await;
         return text(StatusCode::FORBIDDEN, "origin not allowed");
     }
     let Some(kind) = route(&parts.method, parts.uri.path(), parts.uri.query()) else {
+        drain(&mut body.into_data_stream()).await;
         return text(StatusCode::FORBIDDEN, "route not allowed");
     };
     match kind {
@@ -84,6 +87,7 @@ async fn handle<C: Claims>(State(proxy): State<Arc<Proxy<C>>>, request: Request)
 
 async fn push<C: Claims>(proxy: &Proxy<C>, uri: &Uri, headers: &HeaderMap, body: Body) -> Response {
     if headers.contains_key(header::CONTENT_ENCODING) {
+        drain(&mut body.into_data_stream()).await;
         return text(StatusCode::FORBIDDEN, "content encoding not allowed");
     }
     let mut stream = body.into_data_stream();
@@ -96,7 +100,10 @@ async fn push<C: Claims>(proxy: &Proxy<C>, uri: &Uri, headers: &HeaderMap, body:
                 drain(&mut stream).await;
                 return text(StatusCode::PAYLOAD_TOO_LARGE, "command list too large");
             }
-            Scan::Refused(Refusal::Malformed) => return text(StatusCode::BAD_REQUEST, "malformed push"),
+            Scan::Refused(Refusal::Malformed) => {
+                drain(&mut stream).await;
+                return text(StatusCode::BAD_REQUEST, "malformed push");
+            }
             Scan::NeedMore => match stream.next().await {
                 Some(Ok(chunk)) => seen.extend_from_slice(&chunk),
                 Some(Err(_)) => return text(StatusCode::BAD_REQUEST, "broken request body"),
@@ -105,6 +112,7 @@ async fn push<C: Claims>(proxy: &Proxy<C>, uri: &Uri, headers: &HeaderMap, body:
         }
     };
     let Some(repo) = gate::repo_of(uri.path()) else {
+        drain(&mut stream).await;
         return text(StatusCode::BAD_REQUEST, "no repo in path");
     };
     let token = headers.get(CLAIM_HEADER).and_then(|v| v.to_str().ok());
