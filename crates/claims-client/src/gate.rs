@@ -33,32 +33,45 @@ pub trait Claims: Send + Sync + 'static {
     fn enabled(&self) -> impl Future<Output = Result<Vec<String>, Unavailable>> + Send;
 }
 
+const DOWN: &str = "MergeFloor Claims does not answer, so this push was stopped. Try again in a minute.";
+const LOGIN: &str = "Not logged in. Run `mergefloor login`.";
+const LISTED: &str = "This repo uses pull request claims.";
+const UNKNOWN: &str = "It is not known yet if this repo uses pull request claims.";
+
 /// The verdict when the service cannot decide.
 ///
 /// `saved` is the list of enabled repos saved at the last good refresh. `None` means no list was ever saved.
 #[must_use]
 pub fn when_down(repo: &str, saved: Option<&[String]>, cause: Unavailable) -> Verdict {
-    let why = match cause {
-        Unavailable::Down => "the claim service cannot decide",
-        Unavailable::Login => "not logged in, run `mergefloor login`",
-    };
     match saved {
-        None => Verdict::Refused(format!("{why}, and no saved repo list exists")),
-        Some(list) if list.iter().any(|enabled| enabled == repo) => {
-            Verdict::Refused(format!("{why}, and this repo is enabled"))
-        }
+        None => Verdict::Refused(match cause {
+            Unavailable::Down => format!("{DOWN} {UNKNOWN}"),
+            Unavailable::Login => format!("{LOGIN} {UNKNOWN}"),
+        }),
+        Some(list) if list.iter().any(|enabled| enabled == repo) => Verdict::Refused(match cause {
+            Unavailable::Down => DOWN.to_owned(),
+            Unavailable::Login => format!("{LOGIN} {LISTED}"),
+        }),
         Some(_) => Verdict::Allowed,
     }
 }
 
 /// Reads `owner/repo` from the first two path parts. Drops a trailing `.git` and lowercases.
+///
+/// Refuses a path with another leading slash, an owner outside letters, digits, `-` and `_`,
+/// or a name that is empty, `.` or `..`, or holds other characters.
 #[must_use]
 pub fn repo_of(path: &str) -> Option<String> {
-    let mut parts = path.trim_start_matches('/').split('/');
-    let owner = parts.next().filter(|p| !p.is_empty())?;
-    let name = parts.next().filter(|p| !p.is_empty())?;
+    let mut parts = path.strip_prefix('/')?.split('/');
+    let owner = parts.next()?;
+    let name = parts.next()?;
     let name = name.strip_suffix(".git").unwrap_or(name);
-    Some(format!("{owner}/{name}").to_lowercase())
+    let owner_ok = !owner.is_empty() && owner.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    let name_ok = !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+    (owner_ok && name_ok).then(|| format!("{owner}/{name}").to_lowercase())
 }
 
 #[cfg(test)]
@@ -93,5 +106,12 @@ mod tests {
         assert_eq!(repo_of("/Owner/Repo.git/info/refs").as_deref(), Some("owner/repo"));
         assert_eq!(repo_of("/o/r/git-receive-pack").as_deref(), Some("o/r"));
         assert_eq!(repo_of("/o"), None);
+    }
+
+    #[test]
+    fn a_path_with_a_dot_segment_an_escape_or_a_double_slash_is_refused() {
+        for path in ["/./r/info/refs", "/o/../info/refs", "/o/r%65po/info/refs", "//o/r", "o/r", "/o/.git", "/o/.."] {
+            assert_eq!(repo_of(path), None, "{path}");
+        }
     }
 }

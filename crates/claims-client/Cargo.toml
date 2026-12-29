@@ -11,7 +11,11 @@ publish.workspace = true
 [dependencies]
 axum = { version = "0.8", features = ["http1", "tokio"] }
 futures-util.workspace = true
+# Exact pin: 0.24.2 needs Rust 1.95, and this crate has rust-version 1.90. A later `cargo update` must not take it.
+gix-packetline = { version = "=0.24.1", default-features = false }
 reqwest = { workspace = true, features = ["rustls", "stream"] }
+subtle = "2"
+thiserror.workspace = true
 tokio = { version = "1", features = ["net"] }
 
 [dev-dependencies]
