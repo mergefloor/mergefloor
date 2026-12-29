@@ -223,9 +223,11 @@ impl Store {
     }
 
     /// The highest values that a person accepts. `owner` is the same as for the areas.
+    /// None when the saved limits are not readable, so the host can report it.
     #[must_use]
-    pub fn limits(&self, owner: &str) -> Limits {
-        self.docs.get(&format!("limits:{owner}")).unwrap_or_default()
+    pub fn limits(&self, owner: &str) -> Option<Limits> {
+        let key = format!("limits:{owner}");
+        if self.docs.has(&key) { self.docs.get(&key) } else { Some(Limits::new()) }
     }
 
     pub fn set_limits(&mut self, owner: &str, limits: &Limits) {
