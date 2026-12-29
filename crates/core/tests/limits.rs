@@ -1,7 +1,9 @@
 use mergefloor_core::{
-    error::LimitError,
-    limits::{Limits, read_limits},
-    store::{Store, Write},
+    error::{LimitError, ReadError},
+    store::{
+        Store, Write,
+        limits::{Limits, read_limits},
+    },
 };
 use serde_json::json;
 
@@ -29,9 +31,10 @@ fn refuses_other_values_and_other_paths() {
 #[test]
 fn tells_when_the_saved_limits_are_not_readable() {
     let saved = |body: &str| Store::load([("limits:".into(), body.into())], []).unwrap().limits("");
-    assert_eq!(saved(r#"{"total.open":5}"#), Some(Limits::from([("total.open".into(), 5.0)])));
-    assert_eq!(saved("[]"), None);
-    assert_eq!(Store::default().limits(""), Some(Limits::new()));
+    assert_eq!(saved(r#"{"total.open":5}"#).unwrap(), Limits::from([("total.open".into(), 5.0)]));
+    assert!(matches!(saved("[]"), Err(ReadError::Format(_))));
+    assert!(matches!(saved("{"), Err(ReadError::NoJson)));
+    assert_eq!(Store::default().limits("").unwrap(), Limits::new());
 }
 
 /// An older version does not know the row of the limits. It must keep the row, so a person can go back and forth.

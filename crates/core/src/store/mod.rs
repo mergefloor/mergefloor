@@ -3,6 +3,7 @@
 
 mod docs;
 mod entries;
+pub mod limits;
 mod prs;
 
 pub use docs::Docs;
@@ -12,11 +13,13 @@ pub use prs::{Fetched, Inspection, PrName, Review};
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
+use self::limits::Limits;
 use crate::{
     Millis,
     dashboard::DashboardData,
-    limits::Limits,
+    error::ReadError,
     quota::{QUOTA_HISTORY, QuotaSample, Quotas},
     repos::{Area, TrackedRepo},
     span::DAY,
@@ -223,11 +226,17 @@ impl Store {
     }
 
     /// The highest values that a person accepts. `owner` is the same as for the areas.
-    /// None when the saved limits are not readable, so the host can report it.
-    #[must_use]
-    pub fn limits(&self, owner: &str) -> Option<Limits> {
+    ///
+    /// # Errors
+    ///
+    /// When the saved limits are not readable, so the host can report the cause.
+    pub fn limits(&self, owner: &str) -> Result<Limits, ReadError> {
         let key = format!("limits:{owner}");
-        if self.docs.has(&key) { self.docs.get(&key) } else { Some(Limits::new()) }
+        if !self.docs.has(&key) {
+            return Ok(Limits::new());
+        }
+        let body: Value = self.docs.get(&key).ok_or(ReadError::NoJson)?;
+        Ok(serde_json::from_value(body)?)
     }
 
     pub fn set_limits(&mut self, owner: &str, limits: &Limits) {

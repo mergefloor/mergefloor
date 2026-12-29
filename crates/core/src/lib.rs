@@ -5,7 +5,6 @@
 
 pub mod dashboard;
 pub mod error;
-pub mod limits;
 pub mod path;
 pub mod pull_request;
 pub mod quota;

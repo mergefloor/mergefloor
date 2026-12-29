@@ -1,5 +1,32 @@
 //! The errors of the core. Each one has a text that a person can read.
 
+use serde::Serialize;
+
+/// The start of the text for a failure without its own text.
+pub const FAILED: &str = "Something failed here.";
+
+/// What a host writes to its log for a failed request. The person gets the same code.
+#[derive(Debug, Serialize)]
+pub struct Failure {
+    pub event: &'static str,
+    pub code: String,
+    pub kind: &'static str,
+    pub reason: String,
+}
+
+impl Failure {
+    #[must_use]
+    pub fn new(code: String, kind: &'static str, reason: String) -> Self {
+        Self { event: "request_failed", code, kind, reason }
+    }
+
+    /// The text for the person.
+    #[must_use]
+    pub fn tell(&self, text: &str) -> String {
+        format!("{}. Code: {}", text.trim_end_matches('.'), self.code)
+    }
+}
+
 /// Why a span is not valid.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SpanError {
@@ -50,4 +77,13 @@ pub enum LimitError {
     UnknownPath(String),
     #[error("The max value of {0} must be a number of 0 or more")]
     NoNumber(String),
+}
+
+/// Why a saved value is not readable.
+#[derive(Debug, thiserror::Error)]
+pub enum ReadError {
+    #[error("The saved value is not JSON")]
+    NoJson,
+    #[error("The saved value has a wrong format: {0}")]
+    Format(#[from] serde_json::Error),
 }

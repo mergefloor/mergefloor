@@ -7,6 +7,7 @@ use axum::{
     http::StatusCode,
     response::{Html, IntoResponse, Response},
 };
+use mergefloor_core::error::{FAILED, Failure};
 use mergefloor_github::Error;
 use serde_json::json;
 use uuid::Uuid;
@@ -39,7 +40,7 @@ impl Problem {
 
     /// The status and the text for the person. The log gets the same code with the reason, so both can be matched.
     fn report(self) -> (StatusCode, &'static str, String) {
-        let code = &Uuid::new_v4().simple().to_string()[..8];
+        let failed = format!("{FAILED} Try again in a minute. If it stays, send us the code.");
         let (status, kind, text, reason) = match self {
             Self::Refused(status, text) => return (status, "refused", text),
             Self::GitHub(reason) => {
@@ -51,15 +52,11 @@ impl Problem {
                 "MergeFloor used its free limit for today. It works again at 00:00 UTC.",
                 reason,
             ),
-            Self::Failed(reason) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "error",
-                "Something failed here. Try again in a minute. If it stays, send us the code.",
-                reason,
-            ),
+            Self::Failed(reason) => (StatusCode::INTERNAL_SERVER_ERROR, "error", failed.as_str(), reason),
         };
-        console_error!("{}", json!({ "event": "request_failed", "code": code, "kind": kind, "reason": reason }));
-        (status, kind, format!("{text} Code: {code}"))
+        let failure = Failure::new(Uuid::new_v4().simple().to_string()[..8].into(), kind, reason);
+        console_error!("{}", json!(failure));
+        (status, kind, failure.tell(text))
     }
 
     /// The answer for a program.

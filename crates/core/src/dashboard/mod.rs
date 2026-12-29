@@ -14,11 +14,11 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Millis,
     error::RequestError,
-    limits::Limits,
     pull_request::{IssueLink, PullRequest, TrackedPullRequest},
     quota::{LOOK_BACK, QuotaPoint, QuotaSample, Way, quota_graph, runs_out_at},
     repos::{Area, AreaFinder, OTHER, RepoFilter, TrackedRepo, with_topic_areas},
     span::{DAY, Span, SpanQuery},
+    store::limits::Limits,
 };
 
 const MAX_OPEN_ROWS: usize = 1000;

@@ -4,7 +4,7 @@ use std::{convert::Infallible, sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
-    extract::{Path, Query, Request, State, rejection::JsonRejection},
+    extract::{Path, Query, Request, State},
     http::{StatusCode, header, uri::Authority},
     middleware::{self, Next},
     response::{IntoResponse, Response, Sse, sse},
@@ -13,18 +13,18 @@ use axum::{
 use futures_util::{Stream, StreamExt, stream};
 use mergefloor_core::{
     dashboard::{self, build_dashboard},
-    limits::{Limits, read_limits},
     path::read_path,
     repos::{RepoFilter, is_pattern, is_trackable, read_areas},
+    store::limits::read_limits,
 };
-use mergefloor_github::{AvailableRepo, Error, now};
+use mergefloor_github::{AvailableRepo, now};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_stream::wrappers::BroadcastStream;
-use tracing::{Instrument, Span, error, field, info_span, warn};
 
 use crate::{
     page,
+    problem::{Body as Sent, Problem, bad_request, trace},
     runner::{Event, Runner},
 };
 
@@ -32,71 +32,6 @@ const PING: Duration = Duration::from_secs(25);
 
 type App = State<Arc<Runner>>;
 type Answer<T> = Result<T, Problem>;
-
-/// An error that the page shows.
-enum Problem {
-    /// The text tells the person what to do.
-    Told(StatusCode, String),
-    /// The body is not JSON.
-    Body(JsonRejection),
-    /// A change is only in memory.
-    NotSaved(anyhow::Error),
-    Failed(anyhow::Error),
-}
-
-impl IntoResponse for Problem {
-    /// The answer and the log get the same code. Only the log gets the reason of a failure.
-    fn into_response(self) -> Response {
-        let code = format!("{:08x}", fastrand::u32(..));
-        let (status, kind, text, reason) = match self {
-            Self::Told(status, text) => (status, "told", text.clone(), text),
-            Self::Body(rejection) => {
-                (rejection.status(), "body", "The request is not valid JSON. Send JSON".into(), rejection.body_text())
-            }
-            Self::NotSaved(error) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "not_saved",
-                "The change is not saved, and a restart loses it. Check the disk of the server, restart it, then make the change again".into(),
-                format!("{error:#}"),
-            ),
-            Self::Failed(error) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "failed",
-                "Something failed here. Look for the code in the log of the server".into(),
-                format!("{error:#}"),
-            ),
-        };
-        if status.is_server_error() {
-            Span::current().record("otel.status_code", "ERROR");
-            error!(event = "request_failed", code, kind, reason);
-        } else {
-            warn!(event = "request_refused", code, kind, reason);
-        }
-        (status, Json(json!({ "error": format!("{text}. Code: {code}") }))).into_response()
-    }
-}
-
-impl From<JsonRejection> for Problem {
-    fn from(rejection: JsonRejection) -> Self {
-        Self::Body(rejection)
-    }
-}
-
-impl From<Error> for Problem {
-    fn from(error: Error) -> Self {
-        Self::Told(StatusCode::BAD_GATEWAY, error.to_string())
-    }
-}
-
-impl From<anyhow::Error> for Problem {
-    fn from(error: anyhow::Error) -> Self {
-        Self::Failed(error)
-    }
-}
-
-fn bad_request(reason: &impl ToString) -> Problem {
-    Problem::Told(StatusCode::BAD_REQUEST, reason.to_string())
-}
 
 pub fn router(runner: Arc<Runner>, hosts: Vec<String>) -> Router {
     let hosts: Arc<[String]> = hosts.into();
@@ -111,30 +46,8 @@ pub fn router(runner: Arc<Runner>, hosts: Vec<String>) -> Router {
         .route("/api/sync", post(sync))
         .fallback(get(page::file))
         .with_state(runner)
-        .layer(middleware::from_fn(move |request, next| check_host(hosts.clone(), request, next)))
-        .layer(middleware::from_fn(trace));
-    mergefloor_web::protect(router)
-}
-
-/// The trace id of a W3C `traceparent` header.
-fn trace_id(request: &Request) -> Option<&str> {
-    let id = request.headers().get("traceparent")?.to_str().ok()?.split('-').nth(1)?;
-    (id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(id)
-}
-
-/// Puts each request in a span, so each log line of it has the route and the trace of the caller.
-async fn trace(request: Request, next: Next) -> Response {
-    let span = info_span!(
-        "request",
-        method = %request.method(),
-        path = request.uri().path(),
-        trace_id = trace_id(&request),
-        status = field::Empty,
-        otel.status_code = field::Empty,
-    );
-    let answer = next.run(request).instrument(span.clone()).await;
-    span.record("status", answer.status().as_u16());
-    answer
+        .layer(middleware::from_fn(move |request, next| check_host(hosts.clone(), request, next)));
+    mergefloor_web::protect(router).layer(middleware::from_fn(trace))
 }
 
 /// The page shows data of private repos. This check stops DNS rebinding from other sites.
@@ -142,28 +55,29 @@ async fn check_host(hosts: Arc<[String]>, request: Request, next: Next) -> Respo
     let host = request.headers().get(header::HOST).and_then(|host| host.to_str().ok()?.parse::<Authority>().ok());
     match host {
         Some(host) if hosts.iter().any(|known| known == host.host()) => next.run(request).await,
-        _ => (StatusCode::FORBIDDEN, "Unknown host").into_response(),
+        _ => Problem::Told(StatusCode::FORBIDDEN, "Unknown host. Add its name to ALLOWED_HOSTS of the server".into())
+            .into_response(),
     }
 }
 
 async fn dashboard(State(runner): App, Query(query): Query<dashboard::Query>) -> Answer<Json<Value>> {
     let now = now();
     let request = dashboard::Request::read(&query, now).map_err(|error| bad_request(&error))?;
-    let mut answer = {
+    let (mut answer, notice) = {
         let patterns = runner.engine.patterns();
         let store = runner.engine.store();
         let mut data = store.read(request.prs_since(), |_| true);
         data.patterns = patterns;
         data.areas = store.areas("");
-        data.limits = store.limits("").unwrap_or_else(|| {
-            error!(event = "limits_not_readable", "The saved max values are not readable, so no siren turns on");
-            Limits::new()
-        });
+        let limits = store.limits("").map_err(|error| Problem::from(error).report().1);
+        let notice = limits.as_ref().err().cloned();
+        data.limits = limits.unwrap_or_default();
         data.quota_samples = store.quota_samples(request.samples_since(now), now);
-        serde_json::to_value(build_dashboard(&data, &request, now)).map_err(anyhow::Error::from)?
+        (serde_json::to_value(build_dashboard(&data, &request, now))?, notice)
     };
     answer["host"] = gethostname::gethostname().to_string_lossy().into();
-    answer["sync"] = serde_json::to_value(runner.status()).map_err(anyhow::Error::from)?;
+    answer["sync"] = serde_json::to_value(runner.status())?;
+    answer["limitsNotice"] = notice.into();
     let Some(path) = query.path else { return Ok(Json(answer)) };
     match read_path(&answer, &path) {
         Some(value) => Ok(Json(json!({ "path": path, "value": value }))),
@@ -195,8 +109,8 @@ struct NewRepo {
     name: String,
 }
 
-async fn add_repo(State(runner): App, body: Option<Json<NewRepo>>) -> Answer<(StatusCode, Json<Value>)> {
-    let name = body.map(|Json(body)| body.name).filter(|name| is_trackable(name));
+async fn add_repo(State(runner): App, Sent(body): Sent<NewRepo>) -> Answer<(StatusCode, Json<Value>)> {
+    let name = Some(body.name).filter(|name| is_trackable(name));
     let name = name.ok_or_else(|| bad_request(&"Use the form owner/repo or owner/name-*"))?;
     runner.refresh_token().await;
     let name = if is_pattern(&name) {
@@ -235,18 +149,17 @@ async fn apply(runner: &Runner) -> Answer<()> {
     Ok(result?)
 }
 
-async fn set_areas(State(runner): App, body: Option<Json<Value>>) -> Answer<Response> {
-    let areas = read_areas(&body.map(|Json(body)| body).unwrap_or_default()).map_err(|error| bad_request(&error))?;
+async fn set_areas(State(runner): App, Sent(body): Sent<Value>) -> Answer<Response> {
+    let areas = read_areas(&body).map_err(|error| bad_request(&error))?;
     runner.engine.set_areas("", &areas);
     runner.save()?;
     Ok(Json(areas).into_response())
 }
 
-async fn set_limits(State(runner): App, body: Result<Json<Value>, JsonRejection>) -> Answer<Response> {
-    let Json(body) = body?;
+async fn set_limits(State(runner): App, Sent(body): Sent<Value>) -> Answer<Response> {
     let limits = read_limits(&body).map_err(|error| bad_request(&error))?;
-    runner.engine.set_limits("", &limits);
-    runner.save().map_err(Problem::NotSaved)?;
+    runner.engine.store().set_limits("", &limits);
+    runner.save()?;
     Ok(Json(limits).into_response())
 }
 
@@ -260,6 +173,7 @@ async fn sync(State(runner): App) -> StatusCode {
 mod tests {
     use axum::body::Body;
     use http_body_util::BodyExt;
+    use mergefloor_core::store::Store;
     use tower::ServiceExt;
 
     use super::*;
@@ -288,14 +202,19 @@ mod tests {
         send(app, method, path, "http://localhost:4870", body).await
     }
 
+    fn has_code(answer: &Value) -> bool {
+        answer["error"].as_str().is_some_and(|text| text.contains(". Code: "))
+    }
+
     #[tokio::test]
     async fn refuses_other_hosts_and_other_sites() {
         let app = app();
         let request = Request::builder().uri("/api/dashboard").header(header::HOST, "evil.test");
         let answer = app.clone().oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(answer.status(), StatusCode::FORBIDDEN);
-        let (status, _) = send(&app, "POST", "/api/sync", "http://evil.test", Value::Null).await;
+        let (status, refused) = send(&app, "POST", "/api/sync", "http://evil.test", Value::Null).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(has_code(&refused), "{refused}");
         assert_eq!(write(&app, "POST", "/api/sync", Value::Null).await.0, StatusCode::ACCEPTED);
     }
 
@@ -334,7 +253,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tells_what_is_wrong_and_hides_the_reason_of_a_failure() {
+    async fn tells_that_the_limits_are_not_readable() {
+        let runner =
+            Runner::new(demo::engine(), Database::in_memory().unwrap(), TokenSource::Fixed("x".into()), 30, 600);
+        *runner.engine.store() = Store::load([("limits:".into(), "[]".into())], []).unwrap();
+        let app = router(Arc::new(runner), vec!["localhost".into()]);
+        let (status, answer) = read(&app, "/api/dashboard").await;
+        assert_eq!(status, StatusCode::OK);
+        let notice = answer["limitsNotice"].as_str().unwrap();
+        assert!(notice.contains("not readable") && notice.contains(". Code: "), "{notice}");
+    }
+
+    #[tokio::test]
+    async fn tells_what_is_wrong_with_a_body() {
         let text = |answer: (StatusCode, Value)| (answer.0, answer.1["error"].as_str().unwrap().to_owned());
         let app = app();
         let request = Request::builder().method("PUT").uri("/api/limits").header(header::HOST, "localhost:4870");
@@ -346,21 +277,6 @@ mod tests {
         assert!(String::from_utf8_lossy(&body).contains("not valid JSON"));
         let (_, refused) = text(write(&app, "PUT", "/api/limits", json!([])).await);
         assert!(refused.contains("no object with max values") && refused.contains("Code: "), "{refused}");
-        let answer = Problem::NotSaved(anyhow::anyhow!("disk I/O error")).into_response();
-        let body = answer.into_body().collect().await.unwrap().to_bytes();
-        let body = String::from_utf8_lossy(&body);
-        assert!(body.contains("not saved") && body.contains("Code: ") && !body.contains("disk I/O"), "{body}");
-    }
-
-    #[test]
-    fn reads_only_a_valid_trace_id() {
-        let id = |header: &str| {
-            let request = Request::builder().header("traceparent", header).body(Body::empty()).unwrap();
-            trace_id(&request).map(str::to_owned)
-        };
-        let valid = "4bf92f3577b34da6a3ce929d0e0e4736";
-        assert_eq!(id(&format!("00-{valid}-00f067aa0ba902b7-01")).as_deref(), Some(valid));
-        assert_eq!(id("00-nope-00f067aa0ba902b7-01"), None);
     }
 
     #[tokio::test]
@@ -369,6 +285,8 @@ mod tests {
         for path in ["/", "/app.js", "/vendor/chart.js"] {
             assert_eq!(read(&app, path).await.0, StatusCode::OK, "{path}");
         }
-        assert_eq!(read(&app, "/../Cargo.toml").await.0, StatusCode::NOT_FOUND);
+        let (status, missing) = read(&app, "/../Cargo.toml").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(has_code(&missing), "{missing}");
     }
 }
