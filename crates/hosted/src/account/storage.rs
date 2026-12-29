@@ -79,18 +79,18 @@ impl AccountData {
         Ok(Some(schedule.unwrap_or_default()))
     }
 
-    pub(super) fn write(&self, writes: Vec<Write>) -> Result<()> {
+    pub(super) fn write(&self, writes: &[Write]) -> Result<()> {
         for write in writes {
             let (sql, values): (_, Vec<SqlStorageValue>) = match write {
                 Write::PutDoc { key, body } => {
-                    ("INSERT OR REPLACE INTO docs VALUES (?, ?)", vec![key.into(), body.into()])
+                    ("INSERT OR REPLACE INTO docs VALUES (?, ?)", vec![key.clone().into(), body.clone().into()])
                 }
-                Write::DeleteDoc { key } => ("DELETE FROM docs WHERE key = ?", vec![key.into()]),
+                Write::DeleteDoc { key } => ("DELETE FROM docs WHERE key = ?", vec![key.clone().into()]),
                 Write::PutBlock { repo, block, body } => (
                     "INSERT OR REPLACE INTO blocks VALUES (?, ?, ?)",
-                    vec![repo.into(), i64::from(block).into(), body.into()],
+                    vec![repo.clone().into(), i64::from(*block).into(), body.clone().into()],
                 ),
-                Write::DeleteBlocks { repo } => ("DELETE FROM blocks WHERE repo = ?", vec![repo.into()]),
+                Write::DeleteBlocks { repo } => ("DELETE FROM blocks WHERE repo = ?", vec![repo.clone().into()]),
             };
             self.execute::<Value>(sql, values)?;
         }
@@ -103,13 +103,17 @@ impl AccountData {
         if self.uncounted.get() == (0, 0) { Ok(()) } else { self.save_count(engine) }
     }
 
-    /// Saves all changes. Does nothing when a removal replaced this engine.
+    /// Saves all changes. After a failure, the next save has them again. Does nothing when a removal replaced this engine.
     pub(super) fn save_data(&self, engine: &Arc<Engine>) -> Result<()> {
         if !self.engine.borrow().as_ref().is_some_and(|current| Arc::ptr_eq(current, engine)) {
             return Ok(());
         }
         let writes = engine.store().take_writes();
-        self.write(writes)
+        let result = self.write(&writes);
+        if result.is_err() {
+            engine.store().put_back(writes);
+        }
+        result
     }
 
     /// Adds the new rows to the count of the day, and saves it with the schedule.

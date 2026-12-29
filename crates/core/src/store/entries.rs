@@ -142,6 +142,10 @@ impl Entries {
         Self { changed, ..Self::new(entries) }
     }
 
+    pub(super) fn mark_changed(&mut self, repo: String, block: u32) {
+        self.changed.insert((repo, block));
+    }
+
     pub(super) fn take_writes(&mut self) -> Vec<Write> {
         let changed = std::mem::take(&mut self.changed);
         changed

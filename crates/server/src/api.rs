@@ -190,8 +190,11 @@ mod tests {
     use crate::{database::Database, demo, token::TokenSource};
 
     fn app() -> Router {
-        let runner =
-            Runner::new(demo::engine(), Database::in_memory().unwrap(), TokenSource::Fixed("x".into()), 30, 600);
+        app_with(Database::in_memory().unwrap())
+    }
+
+    fn app_with(database: Database) -> Router {
+        let runner = Runner::new(demo::engine(), database, TokenSource::Fixed("x".into()), 30, 600);
         router(Arc::new(runner), vec!["localhost".into()])
     }
 
@@ -247,6 +250,25 @@ mod tests {
         let areas = json!([{ "name": "Site", "patterns": "acme/web" }]);
         assert_eq!(write(&app, "PUT", "/api/areas", areas).await.0, StatusCode::OK);
         assert_eq!(read(&app, "/api/dashboard?path=areas[Site].slot").await.1["value"], 0);
+    }
+
+    #[tokio::test]
+    async fn a_request_after_a_failed_save_saves_the_change() {
+        let folder = std::env::temp_dir().join(format!("mergefloor-failed-save-{}", std::process::id()));
+        let path = folder.join("test.db");
+        let (database, _) = Database::open(&path).unwrap();
+        let app = app_with(database);
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other.execute_batch("CREATE TRIGGER t BEFORE INSERT ON docs BEGIN SELECT RAISE(ABORT, 'full'); END").unwrap();
+        let areas = json!([{ "name": "Site", "patterns": "acme/web" }]);
+        let answer = write(&app, "PUT", "/api/areas", areas.clone()).await;
+        assert_eq!(answer.0, StatusCode::INTERNAL_SERVER_ERROR);
+        other.execute_batch("DROP TRIGGER t").unwrap();
+        assert_eq!(write(&app, "PUT", "/api/areas", areas).await.0, StatusCode::OK);
+        let saved: String =
+            other.query_row("SELECT body FROM docs WHERE key = 'areas:'", [], |row| row.get(0)).unwrap();
+        assert!(saved.contains("Site"), "{saved}");
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[tokio::test]

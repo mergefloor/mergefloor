@@ -59,6 +59,10 @@ impl Docs {
         self.bodies.keys().filter_map(move |key| key.strip_prefix(prefix))
     }
 
+    pub(super) fn mark_changed(&mut self, key: String) {
+        self.changed.insert(key);
+    }
+
     pub(super) fn take_writes(&mut self) -> Vec<Write> {
         let changed = std::mem::take(&mut self.changed);
         changed

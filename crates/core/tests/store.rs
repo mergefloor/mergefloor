@@ -79,6 +79,31 @@ fn a_new_store_from_the_saved_rows_gives_the_same_data() {
 }
 
 #[test]
+fn writes_that_were_not_saved_come_again_with_the_newest_values() {
+    let mut store = store(&["a/b", "a/c"]);
+    store.save_prs("a/b", vec![fetched(1, NOW)], NOW);
+    store.save_prs("a/c", vec![fetched(1, NOW)], NOW);
+    store.docs.set("gone", &1);
+    store.take_writes();
+    store.docs.remove("gone");
+    store.save_prs("a/b", vec![fetched(2, NOW)], NOW);
+    track(&mut store, &["a/b"]);
+    let failed = store.take_writes();
+    store.put_back(failed);
+    // The repo comes back before the next save, so its old rows go first and its new rows stay.
+    track(&mut store, &["a/b", "a/c"]);
+    store.save_prs("a/c", vec![fetched(3, NOW)], NOW);
+    let writes = store.take_writes();
+    assert_eq!(writes[0], Write::DeleteBlocks { repo: "a/c".into() });
+    assert!(writes.contains(&Write::DeleteDoc { key: "gone".into() }));
+    let new = reload(writes);
+    let mut numbers: Vec<_> = new.read(0, |_| true).prs.iter().map(|pr| pr.pr.number).collect();
+    numbers.sort_unstable();
+    assert_eq!(numbers, [1, 2, 3]);
+    assert!(store.take_writes().is_empty());
+}
+
+#[test]
 fn many_changes_make_few_writes() {
     let mut store = store(&["a/b"]);
     store.save_prs("a/b", (1..=500).map(|number| fetched(number, NOW)).collect(), NOW);
