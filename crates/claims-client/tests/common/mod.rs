@@ -1,9 +1,9 @@
-//! Helpers of the git tests: a `git http-backend` server, git with its own config, and a fake claim service.
+//! Helpers of the tests: a `git http-backend` server, git with its own config, a fake claim service and raw HTTP.
 #![allow(dead_code, reason = "each test file uses a part of these helpers")]
 
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -12,16 +12,22 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use mergefloor_claims_client::gate::{Claims, Unavailable, Verdict};
 use mergefloor_claims_client::proxy::{self, Proxy};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 pub const TOKEN: &str = "mfc_test";
 /// The branch that the fake service locks. Other branches pass without a token.
 pub const LOCKED: &str = "refs/heads/main";
-
-/// One check: the refs and the claim token that came with them.
+/// The proxy key of the tests. Git sends it to the proxy only, from the rig's own config.
+pub const KEY: &str = "proxy-test-key";
+pub const KEY_HEADER: &str = "x-proxy-key";
+/// The push route of the proxy.
+pub const RECEIVE: &str = "/o/r.git/git-receive-pack";
+pub const OLD: &str = "0000000000000000000000000000000000000000";
+pub const NEW: &str = "1111111111111111111111111111111111111111";
 pub type Check = (Vec<String>, Option<String>);
 
 /// The fake claim service. It refuses a push that names `LOCKED` unless it carries `TOKEN`.
+/// It records each check as the refs and the claim token that came with them.
 #[derive(Clone, Default)]
 pub struct Locked {
     pub checks: Arc<Mutex<Vec<Check>>>,
@@ -142,6 +148,8 @@ pub struct Rig {
     pub backend_url: String,
     /// The push URL of the repo, through the proxy.
     pub proxy_url: String,
+    /// The proxy origin with a trailing slash. Git config for the proxy uses this prefix.
+    pub proxy_root: String,
     pub seen: Seen,
     pub claims: Locked,
 }
@@ -151,17 +159,12 @@ impl Rig {
         self.dir.join("work")
     }
 
-    pub fn home(&self) -> PathBuf {
-        self.dir.join("home")
-    }
-
     /// Runs git in `cwd` with this test's own HOME and config.
     pub async fn git(&self, cwd: &Path, args: &[&str]) -> Output {
-        git_command(cwd, &self.home()).args(args).output().await.unwrap()
+        git_command(cwd, &self.dir.join("home")).args(args).output().await.unwrap()
     }
 
-    /// Writes `size` bytes of random data to `file` in `cwd`, commits it and returns the commit id.
-    /// Random data does not compress, so the pack is as big as the data.
+    /// Writes `size` bytes of random (incompressible) data to `file`, commits it and returns the commit id.
     pub async fn commit(&self, cwd: &Path, file: &str, size: usize, seed: u64) -> String {
         std::fs::write(cwd.join(file), random_bytes(size, seed)).unwrap();
         for args in [&["add", file][..], &["commit", "-q", "-m", file]] {
@@ -190,7 +193,7 @@ fn random_bytes(size: usize, mut seed: u64) -> Vec<u8> {
         .collect()
 }
 
-/// Starts the backend and the proxy, and makes an empty bare repo `o/r` and an empty work repo.
+/// Starts the backend and the proxy, and makes an empty bare repo `o/r` and an empty work repo. The key goes to the proxy URL only.
 pub async fn rig(name: &str) -> Rig {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = std::fs::remove_dir_all(&dir);
@@ -207,7 +210,7 @@ pub async fn rig(name: &str) -> Rig {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let backend_port = listener.local_addr().unwrap().port();
     let seen: Seen = Arc::default();
-    let backend = Arc::new(Backend { root: dir.join("server"), home, seen: seen.clone() });
+    let backend = Arc::new(Backend { root: dir.join("server"), home: home.clone(), seen: seen.clone() });
     let app = Router::new().fallback(cgi).with_state(backend);
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
@@ -220,16 +223,177 @@ pub async fn rig(name: &str) -> Rig {
         upstream: format!("http://127.0.0.1:{backend_port}"),
         port: proxy_port,
         login: None,
-        saved: std::sync::RwLock::new(None),
+        key: KEY.into(),
+        saved: RwLock::new(None),
     };
     tokio::spawn(async move { axum::serve(listener, proxy::app(Arc::new(state))).await.unwrap() });
+    let config = format!("[http \"http://127.0.0.1:{proxy_port}/\"]\n\textraHeader = {KEY_HEADER}: {KEY}\n");
+    std::fs::write(home.join("gitconfig"), config).unwrap();
 
     Rig {
         dir,
         bare,
         backend_url: format!("http://127.0.0.1:{backend_port}/o/r.git"),
         proxy_url: format!("http://127.0.0.1:{proxy_port}/o/r.git"),
+        proxy_root: format!("http://127.0.0.1:{proxy_port}/"),
         seen,
         claims,
     }
+}
+
+/// One pkt-line. The text includes its newline.
+pub fn pkt(text: &str) -> String {
+    format!("{:04x}{text}", text.len() + 4)
+}
+
+/// A push body with one command per ref. The first command carries the capabilities after a NUL byte.
+pub fn push_body(refs: &[&str], caps: &str) -> Vec<u8> {
+    let mut body = Vec::new();
+    for (i, name) in refs.iter().enumerate() {
+        let tail = if i == 0 { format!("\0{caps}") } else { String::new() };
+        body.extend(pkt(&format!("{OLD} {NEW} {name}{tail}\n")).into_bytes());
+    }
+    body.extend_from_slice(b"0000");
+    body
+}
+
+/// The text of a report. With side-band, only band 1 counts.
+pub fn report_text(bytes: &[u8], side_band: bool) -> String {
+    let mut text = Vec::new();
+    let mut at = 0;
+    while at + 4 <= bytes.len() {
+        let len = usize::from_str_radix(std::str::from_utf8(&bytes[at..at + 4]).unwrap(), 16).unwrap();
+        if len == 0 {
+            at += 4;
+            continue;
+        }
+        let data = &bytes[at + 4..at + len];
+        if !side_band {
+            text.extend_from_slice(data);
+        } else if data.first() == Some(&1) {
+            // The report is pkt-lines again, inside band 1.
+            text.extend_from_slice(report_text(&data[1..], false).as_bytes());
+        }
+        at += len;
+    }
+    String::from_utf8_lossy(&text).into_owned()
+}
+
+/// One check the proxy made: repo, refs and claim token.
+pub type Checked = Vec<(String, Vec<String>, Option<String>)>;
+
+/// The fake claim service of the HTTP tests. It refuses with `refuse`, or fails with `cause`, and records each check.
+#[derive(Clone, Default)]
+pub struct Fake {
+    pub cause: Option<Unavailable>,
+    pub refuse: Option<String>,
+    pub seen: Arc<Mutex<Checked>>,
+}
+
+impl Fake {
+    pub fn checks(&self) -> Checked {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+impl Claims for Fake {
+    async fn check(&self, repo: &str, refs: &[String], token: Option<&str>) -> Result<Verdict, Unavailable> {
+        self.seen.lock().unwrap().push((repo.into(), refs.to_vec(), token.map(String::from)));
+        if let Some(cause) = self.cause {
+            return Err(cause);
+        }
+        Ok(self.refuse.clone().map_or(Verdict::Allowed, Verdict::Refused))
+    }
+
+    async fn enabled(&self) -> Result<Vec<String>, Unavailable> {
+        Ok(Vec::new())
+    }
+}
+
+/// Every request the upstream got: the method, the path with its query, and the headers.
+pub type Upstream = Arc<Mutex<Vec<(String, HeaderMap)>>>;
+
+/// A counting upstream. It answers 200 to every request.
+pub async fn upstream() -> (String, Upstream) {
+    let seen: Upstream = Arc::default();
+    let state = seen.clone();
+    let app = Router::new().fallback(move |request: Request| {
+        let state = state.clone();
+        async move {
+            let (parts, body) = request.into_parts();
+            let _ = to_bytes(body, usize::MAX).await;
+            let path = parts.uri.path_and_query().map_or("", |p| p.as_str());
+            state.lock().unwrap().push((format!("{} {path}", parts.method), parts.headers));
+            "forwarded"
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, seen)
+}
+
+/// Starts the proxy on a loopback port from `listen(0)`, in front of `upstream`, with a key and a login key.
+pub async fn start_keyed(
+    fake: Fake,
+    saved: Option<Vec<String>>,
+    upstream: &str,
+    key: &str,
+    login: Option<&str>,
+) -> u16 {
+    let listener = proxy::listen(0).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let state = Proxy {
+        claims: fake,
+        http: reqwest::Client::new(),
+        upstream: upstream.into(),
+        port,
+        login: login.map(str::to_owned),
+        key: key.into(),
+        saved: RwLock::new(saved),
+    };
+    tokio::spawn(async move { axum::serve(listener, proxy::app(Arc::new(state))).await.unwrap() });
+    port
+}
+
+/// Starts the proxy with the test key and no login key.
+pub async fn start(fake: Fake, saved: Option<Vec<String>>, upstream: &str) -> u16 {
+    start_keyed(fake, saved, upstream, KEY, None).await
+}
+
+/// A push through the proxy, with the test key.
+pub async fn post(port: u16, path: &str, body: Vec<u8>) -> reqwest::Response {
+    reqwest::Client::new()
+        .post(format!("http://127.0.0.1:{port}{path}"))
+        .header("content-type", "application/x-git-receive-pack-request")
+        .header(KEY_HEADER, KEY)
+        .body(body)
+        .send()
+        .await
+        .unwrap()
+}
+
+/// Sends raw bytes and returns the answer. The write half stays open until the answer is read, so a reset is not an error.
+pub async fn raw(port: u16, request: &[u8]) -> String {
+    let stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let (mut reader, mut writer) = stream.into_split();
+    let write = async {
+        let _ = writer.write_all(request).await;
+    };
+    let read = async {
+        let mut answer = Vec::new();
+        let _ = reader.read_to_end(&mut answer).await;
+        answer
+    };
+    let ((), answer) = tokio::join!(write, read);
+    String::from_utf8_lossy(&answer).into_owned()
+}
+
+/// A raw POST with a `Content-Length` head and the test key. The body may be larger than the proxy reads.
+pub fn raw_post(port: u16, path: &str, body: &[u8]) -> Vec<u8> {
+    let head = format!(
+        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{KEY_HEADER}: {KEY}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    [head.as_bytes(), body].concat()
 }
