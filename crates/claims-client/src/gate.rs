@@ -43,11 +43,16 @@ pub fn when_down(repo: &str, saved: Option<&[String]>, cause: Unavailable) -> Ve
     let reason = match (saved, cause) {
         (None, Unavailable::Down) => Reason::DownUnknown,
         (None, Unavailable::Login) => Reason::LoginUnknown,
-        (Some(list), Unavailable::Down) if list.iter().any(|enabled| enabled == repo) => Reason::Down,
-        (Some(list), Unavailable::Login) if list.iter().any(|enabled| enabled == repo) => Reason::Login,
+        (Some(list), Unavailable::Down) if is_listed(list, repo) => Reason::Down,
+        (Some(list), Unavailable::Login) if is_listed(list, repo) => Reason::Login,
         (Some(_), _) => return Verdict::Allowed,
     };
     Verdict::Refused(reason)
+}
+
+/// GitHub names ignore case, and the saved list may hold capitals.
+fn is_listed(list: &[String], repo: &str) -> bool {
+    list.iter().any(|enabled| enabled.eq_ignore_ascii_case(repo))
 }
 
 /// Reads `owner/repo` from the first two path parts. Drops a trailing `.git` and lowercases.
@@ -76,6 +81,13 @@ mod tests {
     fn a_listed_repo_is_refused_when_the_service_cannot_decide() {
         let saved = ["o/r".to_string()];
         assert_eq!(when_down("o/r", Some(&saved), Unavailable::Down), Verdict::Refused(Reason::Down));
+    }
+
+    #[test]
+    fn a_listed_repo_with_capitals_is_refused_when_the_service_cannot_decide() {
+        let saved = ["Owner/Repo".to_string()];
+        assert_eq!(when_down("owner/repo", Some(&saved), Unavailable::Down), Verdict::Refused(Reason::Down));
+        assert_eq!(when_down("owner/repo", Some(&saved), Unavailable::Login), Verdict::Refused(Reason::Login));
     }
 
     #[test]
