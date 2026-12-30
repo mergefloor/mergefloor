@@ -372,3 +372,27 @@ async fn a_malformed_push_with_a_large_body_still_gets_its_full_answer() {
     assert!(answer.contains("The proxy could not read the list of branches and tags of the push"));
     assert!(seen.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn a_failed_probe_gets_a_band_three_answer_with_the_reason() {
+    let port = start(Fake::default(), None, "http://127.0.0.1:1").await;
+    let text = band_three(post(port, RECEIVE, b"0000".to_vec()).await).await;
+    assert!(text.contains("GitHub does not answer: "), "{text}");
+}
+
+#[tokio::test]
+async fn a_login_that_github_refuses_gives_the_next_step_on_both_routes() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up = format!("http://{}", listener.local_addr().unwrap());
+    let app = axum::Router::new().fallback(|| async { axum::http::StatusCode::UNAUTHORIZED });
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let port = start(Fake::default(), None, &up).await;
+    let answer =
+        send(port, Method::GET, "/o/r.git/info/refs?service=git-receive-pack", &[(KEY_HEADER, KEY)], Vec::new()).await;
+    assert_eq!(answer.status(), 403);
+    let text = answer.text().await.unwrap();
+    assert!(text.contains("gh auth login"), "{text}");
+    let answer = post(port, RECEIVE, push_body(&["refs/heads/a"], "report-status")).await;
+    let text = report_text(&answer.bytes().await.unwrap(), false);
+    assert!(text.contains("ng refs/heads/a GitHub refused the login"), "{text}");
+}

@@ -18,7 +18,7 @@ pub enum Reason {
         "The login key is missing or was refused. Run `mergefloor login`. It is not known yet if this repo uses pull request claims."
     )]
     LoginUnknown,
-    /// The message of the claims service, as it is.
+    /// The message of the claims service, or of a failure on the way to GitHub, as it is.
     #[error("{0}")]
     Service(String),
 }
@@ -48,6 +48,8 @@ pub enum Error {
     Body(#[source] axum::Error),
     #[error("The repo path must be owner/repo, with only letters, digits, '-', '_' and '.'")]
     Path,
+    #[error("GitHub refused the login of the proxy. Run `gh auth login`, then `mergefloor proxy install` again.")]
+    Login,
     #[error("GitHub does not answer: {}. Run the push again.", .0.with_cause())]
     Unreachable(#[source] reqwest::Error),
     #[error("The answer of GitHub stopped: {}. The push may be complete. Run `git fetch`, then push again if it is not.", .0.with_cause())]
@@ -64,9 +66,13 @@ pub enum Error {
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
         let status = match &self {
-            Self::Host(_) | Self::Origin | Self::Route | Self::Key | Self::Encoding | Self::Refused(_) => {
-                StatusCode::FORBIDDEN
-            }
+            Self::Host(_)
+            | Self::Origin
+            | Self::Route
+            | Self::Key
+            | Self::Encoding
+            | Self::Login
+            | Self::Refused(_) => StatusCode::FORBIDDEN,
             Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::Incomplete | Self::Malformed | Self::Body(_) | Self::Path => StatusCode::BAD_REQUEST,
             Self::Unreachable(_) | Self::Answer(_) | Self::Bind { .. } => StatusCode::BAD_GATEWAY,

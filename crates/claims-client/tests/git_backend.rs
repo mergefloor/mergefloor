@@ -259,5 +259,6 @@ async fn a_push_fails_with_the_reason_when_github_drops_the_push() {
     let extra = format!("http.http://127.0.0.1:{port}/.extraHeader={KEY_HEADER}: {KEY}");
     let push = rig.git(&rig.work(), &["-c", extra.as_str(), "push", &proxy, "HEAD:refs/heads/free"]).await;
     assert!(!push.status.success());
-    assert!(stderr(&push).contains("GitHub does not answer"), "{}", stderr(&push));
+    assert!(stderr(&push).contains("The push may be complete"), "{}", stderr(&push));
+    assert!(!stderr(&push).contains("rejected"), "{}", stderr(&push));
 }

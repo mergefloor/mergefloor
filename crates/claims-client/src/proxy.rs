@@ -28,6 +28,9 @@ const KEY_HEADER: &str = "x-proxy-key";
 /// The only client headers forwarded upstream.
 const FORWARDED: [&str; 4] = ["content-type", "accept", "git-protocol", "user-agent"];
 
+/// The most bytes read from a request that is refused before or at the key check.
+const MAX_REFUSED: usize = 16 * 1024 * 1024;
+
 /// Shared state of the proxy.
 pub struct Proxy<C> {
     pub claims: C,
@@ -132,14 +135,20 @@ async fn push<C: Claims>(proxy: &Proxy<C>, repo: &str, uri: &Uri, headers: &Head
     };
     if push.refs.is_empty() {
         // git sends a bare `0000` before a large pack. It changes no ref, so it needs no claim check.
-        drain(&mut stream).await;
+        drain(&mut stream, usize::MAX).await;
         let probe = reqwest::Body::from(b"0000".to_vec());
         return match upstream(proxy, Method::POST, uri, headers, Some(probe)).await {
             Ok(response) => response,
-            Err(error) => error.into_response(),
+            Err(error) => fail_push(&mut stream, error).await,
         };
     }
-    let token = headers.get(CLAIM_HEADER).and_then(|v| v.to_str().ok());
+    let token = headers.get(CLAIM_HEADER).and_then(|value| {
+        let text = value.to_str();
+        if text.is_err() {
+            tracing::warn!(repo, "the claim token is not plain text, the check runs without it");
+        }
+        text.ok()
+    });
     let verdict = match proxy.claims.check(repo, &push.refs, token).await {
         Ok(verdict) => verdict,
         Err(cause) => {
@@ -151,7 +160,7 @@ async fn push<C: Claims>(proxy: &Proxy<C>, repo: &str, uri: &Uri, headers: &Head
     match verdict {
         Verdict::Refused(reason) => {
             // Git sends the whole pack before it reads the report. Drain it, or git shows only a hang-up.
-            drain(&mut stream).await;
+            drain(&mut stream, usize::MAX).await;
             refusal(&push, &reason)
         }
         Verdict::Allowed => {
@@ -160,26 +169,34 @@ async fn push<C: Claims>(proxy: &Proxy<C>, repo: &str, uri: &Uri, headers: &Head
             let body = reqwest::Body::wrap_stream(head.chain(stream));
             match upstream(proxy, Method::POST, uri, headers, Some(body)).await {
                 Ok(response) => response,
+                // GitHub may have taken the push, so no ref is reported as rejected.
+                Err(error @ Error::Answer(_)) if push.side_band => remote_error(error),
+                Err(error @ Error::Answer(_)) => error.into_response(),
                 Err(error) => refusal(&push, &Reason::Service(error.to_string())),
             }
         }
     }
 }
 
-/// Discards the rest of a request body, then answers with `error`. For the routes that git reads as plain HTTP.
+/// Discards the request body up to `MAX_REFUSED`, then answers with `error`. The sender may have no key, so it
+/// cannot hold the proxy with an endless body.
 async fn refuse(body: Body, error: Error) -> Response {
-    drain(&mut body.into_data_stream()).await;
+    drain(&mut body.into_data_stream(), MAX_REFUSED).await;
     error.into_response()
 }
 
-/// Answers a push that failed before its command list was read. The refs are not known, so the text
-/// goes in a band 3 packet, which git prints as a remote error.
+/// Answers a push that failed before its command list was read. The refs are not known, so the answer names none.
 async fn fail_push<S>(stream: &mut S, error: Error) -> Response
 where
     S: Stream<Item = Result<Bytes, axum::Error>> + Unpin,
 {
     // Unread bytes make the kernel reset the socket, and the reset drops the answer. Drain first.
-    drain(stream).await;
+    drain(stream, usize::MAX).await;
+    remote_error(error)
+}
+
+/// Puts the text of `error` in a band 3 packet, which git prints as a remote error.
+fn remote_error(error: Error) -> Response {
     let text = error.to_string();
     let mut band = Vec::new();
     let written = band_to_write(Channel::Error, text.as_bytes(), &mut band).and_then(|_| flush_to_write(&mut band));
@@ -190,15 +207,20 @@ where
     result(band)
 }
 
-/// Reads and discards the rest of a request body. The client is local git, so this ends with its pack.
-async fn drain<S>(stream: &mut S)
+/// Reads and discards the rest of a request body, and stops after `limit` bytes.
+async fn drain<S>(stream: &mut S, limit: usize)
 where
     S: Stream<Item = Result<Bytes, axum::Error>> + Unpin,
 {
-    while let Some(next) = stream.next().await {
-        if let Err(cause) = next {
-            tracing::warn!(error = %cause.with_cause(), "could not read the rest of a refused request");
-            return;
+    let mut read = 0;
+    while read < limit {
+        match stream.next().await {
+            Some(Ok(chunk)) => read += chunk.len(),
+            Some(Err(cause)) => {
+                tracing::warn!(error = %cause.with_cause(), "could not read the rest of a refused request");
+                return;
+            }
+            None => return,
         }
     }
 }
@@ -212,6 +234,7 @@ async fn upstream<C>(
     body: Option<reqwest::Body>,
 ) -> Result<Response, Error> {
     let target = format!("{}{}", proxy.upstream, uri.path_and_query().map_or("", |pq| pq.as_str()));
+    let is_push = method == Method::POST;
     let mut request = proxy.http.request(method, target);
     for name in FORWARDED {
         if let Some(value) = headers.get(name) {
@@ -224,13 +247,17 @@ async fn upstream<C>(
     if let Some(body) = body {
         request = request.body(body);
     }
-    let answer = request.send().await.map_err(Error::Unreachable)?;
-    let status = StatusCode::from_u16(answer.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-    let content_type =
-        answer.headers().get(header::CONTENT_TYPE).and_then(|v| HeaderValue::from_bytes(v.as_bytes()).ok());
-    // The whole answer is read first, so a cut answer can still give a clear reason. WWW-Authenticate is left
-    // out on purpose: the proxy adds the login itself, so a password prompt of git cannot help.
-    let bytes = answer.bytes().await.map_err(Error::Answer)?;
+    // After the connection is up, GitHub may have the whole push. Then the text must say so.
+    let answer = request.send().await.map_err(|cause| {
+        if is_push && !cause.is_connect() { Error::Answer(cause) } else { Error::Unreachable(cause) }
+    })?;
+    let status = answer.status();
+    if status == StatusCode::UNAUTHORIZED {
+        return Err(Error::Login);
+    }
+    let content_type = answer.headers().get(header::CONTENT_TYPE).cloned();
+    // The whole answer is read first, so a cut answer can still give a clear reason.
+    let bytes = answer.bytes().await.map_err(if is_push { Error::Answer } else { Error::Unreachable })?;
     let mut response = (status, bytes).into_response();
     if let Some(value) = content_type {
         response.headers_mut().insert(header::CONTENT_TYPE, value);
@@ -281,4 +308,21 @@ fn result(body: Vec<u8>) -> Response {
         .headers_mut()
         .insert(header::CONTENT_TYPE, HeaderValue::from_static("application/x-git-receive-pack-result"));
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn drain_stops_an_endless_body_at_the_limit() {
+        let mut chunks = 0;
+        let mut endless = stream::repeat_with(|| {
+            chunks += 1;
+            Ok(Bytes::from_static(&[0; 1024]))
+        });
+        drain(&mut endless, 4096).await;
+        drop(endless);
+        assert_eq!(chunks, 4);
+    }
 }

@@ -3,6 +3,8 @@
 use gix_packetline::PacketLineRef;
 use gix_packetline::decode::{Stream, streaming};
 
+use crate::error::WithCause;
+
 /// The command list may not grow past this many bytes before its flush packet.
 pub const MAX_COMMANDS: usize = 1024 * 1024;
 
@@ -57,8 +59,12 @@ impl Scanner {
             return Scan::NeedMore;
         }
         loop {
-            let Ok(stream) = streaming(&self.pending) else {
-                return Scan::Refused(Refusal::Malformed);
+            let stream = match streaming(&self.pending) {
+                Ok(stream) => stream,
+                Err(cause) => {
+                    tracing::warn!(error = %cause.with_cause(), "could not decode a packet of a push");
+                    return Scan::Refused(Refusal::Malformed);
+                }
             };
             match stream {
                 Stream::Incomplete { bytes_needed } => {
@@ -100,7 +106,8 @@ fn step(line: PacketLineRef<'_>, refs: &mut Vec<String>, caps: &mut Vec<String>)
     }
 }
 
-/// Reads one command line: `old new ref`, with the capabilities after a NUL on the first one.
+/// Reads one command line: `old new ref`, with the capabilities after a NUL. Git sends them on the first
+/// line. A list on a later line only adds to them, as in `git receive-pack`.
 fn command(data: &[u8], refs: &mut Vec<String>, caps: &mut Vec<String>) -> Result<(), Refusal> {
     let line = data.strip_suffix(b"\n").unwrap_or(data);
     if line.starts_with(b"push-cert") {
@@ -113,7 +120,7 @@ fn command(data: &[u8], refs: &mut Vec<String>, caps: &mut Vec<String>) -> Resul
     let mut sections = line.split(|&b| b == 0);
     let command = sections.next().unwrap_or_default();
     if let Some(list) = sections.next() {
-        *caps = String::from_utf8_lossy(list).split_whitespace().map(String::from).collect();
+        caps.extend(String::from_utf8_lossy(list).split_whitespace().map(String::from));
     }
     let mut parts = command.splitn(3, |&b| b == b' ');
     let (Some(old), Some(new), Some(name)) = (parts.next(), parts.next(), parts.next()) else {
@@ -122,9 +129,10 @@ fn command(data: &[u8], refs: &mut Vec<String>, caps: &mut Vec<String>) -> Resul
     if !is_hex(old) || !is_hex(new) || name.is_empty() {
         return Err(Refusal::Malformed);
     }
-    let Ok(name) = String::from_utf8(name.to_vec()) else {
-        return Err(Refusal::Malformed);
-    };
+    let name = String::from_utf8(name.to_vec()).map_err(|cause| {
+        tracing::warn!(error = %cause.with_cause(), "a ref name of a push is not UTF-8");
+        Refusal::Malformed
+    })?;
     refs.push(name);
     Ok(())
 }
@@ -216,6 +224,17 @@ mod tests {
         );
         let Scan::Done(push) = scan_all(body.as_bytes()) else { panic!("complete list expected") };
         assert_eq!(push.refs, ["refs/heads/main"]);
+        assert!(push.report && push.side_band);
+    }
+
+    #[test]
+    fn a_later_list_keeps_the_earlier_capabilities() {
+        let body = format!(
+            "{}{}0000",
+            pkt(&format!("{OLD} {NEW} refs/heads/main\0report-status side-band-64k\n")),
+            pkt(&format!("{OLD} {NEW} refs/tags/v1\0\n")),
+        );
+        let Scan::Done(push) = scan_all(body.as_bytes()) else { panic!("complete list expected") };
         assert!(push.report && push.side_band);
     }
 
