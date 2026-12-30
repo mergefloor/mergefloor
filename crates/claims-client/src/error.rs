@@ -11,10 +11,12 @@ pub enum Reason {
         "MergeFloor Claims does not answer, so this push was stopped. Try again in a minute. It is not known yet if this repo uses pull request claims."
     )]
     DownUnknown,
-    #[error("The login key is missing or was refused. Run `mergefloor login`. This repo uses pull request claims.")]
+    #[error(
+        "The login key of MergeFloor Claims is missing or was refused. Run `mergefloor login`. This repo uses pull request claims."
+    )]
     Login,
     #[error(
-        "The login key is missing or was refused. Run `mergefloor login`. It is not known yet if this repo uses pull request claims."
+        "The login key of MergeFloor Claims is missing or was refused. Run `mergefloor login`. It is not known yet if this repo uses pull request claims."
     )]
     LoginUnknown,
     /// The message of the claims service, as it is.

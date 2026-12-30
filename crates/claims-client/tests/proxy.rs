@@ -137,7 +137,7 @@ async fn without_a_saved_list_the_refusal_names_the_login_and_says_not_known_yet
     let text = report_text(&answer.bytes().await.unwrap(), false);
     assert!(
         text.contains(
-            "The login key is missing or was refused. Run `mergefloor login`. It is not known yet if this repo uses pull request claims."
+            "The login key of MergeFloor Claims is missing or was refused. Run `mergefloor login`. It is not known yet if this repo uses pull request claims."
         ),
         "{text}"
     );
