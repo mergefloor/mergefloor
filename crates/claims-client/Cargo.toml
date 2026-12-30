@@ -1,0 +1,26 @@
+[package]
+name = "mergefloor-claims-client"
+description = "The git push proxy of the MergeFloor claims service"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+axum = { workspace = true, features = ["http1", "tokio"] }
+futures-util.workspace = true
+# Exact pin: 0.24.2 needs Rust 1.95, and this crate has rust-version 1.90. A later `cargo update` must not take it.
+gix-packetline = { version = "=0.24.1", default-features = false, features = ["blocking-io"] }
+reqwest = { workspace = true, features = ["rustls", "stream"] }
+subtle = "2"
+thiserror.workspace = true
+tokio = { version = "1", features = ["net", "sync"] }
+tracing = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full"] }
+
+[lints]
+workspace = true
