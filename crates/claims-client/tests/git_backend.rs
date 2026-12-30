@@ -274,3 +274,20 @@ async fn a_claim_token_that_is_not_plain_text_stops_the_push_and_names_the_token
     assert!(rig.claims.checks.lock().unwrap().is_empty());
     assert_eq!(rig.server_ref(LOCKED).await, None);
 }
+
+#[tokio::test]
+async fn an_upload_that_breaks_is_not_reported_as_a_failure_of_github() {
+    let (github, _seen) = common::upstream().await;
+    let port = common::start(common::Fake::default(), None, &github).await;
+    let commands = common::push_body(&["refs/heads/a"], "report-status");
+    let head = format!(
+        "POST {} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{KEY_HEADER}: {KEY}\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n",
+        common::RECEIVE,
+        commands.len()
+    );
+    // The second chunk has a size that is not a number.
+    let request = [head.as_bytes(), commands.as_slice(), b"\r\nzz\r\n".as_slice()].concat();
+    let answer = common::raw(port, &request).await;
+    assert!(answer.contains("ng refs/heads/a The push request body could not be read"), "{answer}");
+    assert!(!answer.contains("GitHub"), "{answer}");
+}

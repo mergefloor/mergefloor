@@ -1,7 +1,6 @@
 //! The refusals of the proxy. Each variant is one answer that the proxy gives instead of forwarding a push.
 
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
 
 /// Why a push is refused, or why the proxy cannot decide. Each text says what happened and what to do.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -77,11 +76,12 @@ pub enum Error {
     Bind { port: u16, source: std::io::Error },
 }
 
-/// The plain HTTP answer. A push gets its text in a git packet with status 200 instead, because git does not show
-/// the body of a failed POST. See `remote_error` and `refusal` in `proxy.rs`.
-impl IntoResponse for Error {
-    fn into_response(self) -> Response {
-        let status = match &self {
+impl Error {
+    /// The status of a plain HTTP answer: every GET, every request refused before the push route, and a push whose
+    /// client cannot read a git packet. All other pushes get status 200 and the text in a git packet, because git
+    /// does not show the body of a failed POST. See `remote_error` and `refusal` in `proxy.rs`.
+    pub(crate) fn status(&self) -> StatusCode {
+        match self {
             Self::Host(_)
             | Self::Origin
             | Self::Route
@@ -98,8 +98,7 @@ impl IntoResponse for Error {
             | Self::Body(_)
             | Self::Path => StatusCode::BAD_REQUEST,
             Self::Unreachable(_) | Self::Answer(_) | Self::Bind { .. } => StatusCode::BAD_GATEWAY,
-        };
-        (status, self.to_string()).into_response()
+        }
     }
 }
 

@@ -41,10 +41,9 @@ async fn a_refused_push_gets_a_plain_report_and_upstream_gets_nothing() {
     let answer = post(port, RECEIVE, push_body(&["refs/heads/a", "refs/heads/b"], "report-status")).await;
     assert_eq!(answer.status(), 200);
     let text = report_text(&answer.bytes().await.unwrap(), false);
-    assert_eq!(
-        text,
-        "unpack ok\nng refs/heads/a claimed by another session\nng refs/heads/b claimed by another session\n"
-    );
+    let told = "claimed by another session (trace code ";
+    assert!(text.starts_with(&format!("unpack ok\nng refs/heads/a {told}")), "{text}");
+    assert!(text.contains(&format!("\nng refs/heads/b {told}")), "{text}");
     assert!(seen.lock().unwrap().is_empty());
 }
 
@@ -56,7 +55,8 @@ async fn a_refusal_with_side_band_is_sent_in_band_one() {
     let answer = post(port, RECEIVE, push_body(&["refs/heads/a"], "report-status side-band-64k")).await;
     let bytes = answer.bytes().await.unwrap();
     assert_eq!(bytes[4], 1, "band 1 expected");
-    assert_eq!(report_text(&bytes, true), "unpack ok\nng refs/heads/a claimed by another session\n");
+    let text = report_text(&bytes, true);
+    assert!(text.starts_with("unpack ok\nng refs/heads/a claimed by another session (trace code "), "{text}");
 }
 
 #[tokio::test]
@@ -261,7 +261,7 @@ async fn a_refused_push_without_report_status_is_403_with_the_reason() {
     let answer = post(port, RECEIVE, push_body(&["refs/heads/a"], "")).await;
     assert_eq!(answer.status(), 403);
     let text = answer.text().await.unwrap();
-    assert_eq!(text, "The push was refused: claimed by another session");
+    assert!(text.starts_with("The push was refused: claimed by another session (trace code "), "{text}");
     assert!(seen.lock().unwrap().is_empty());
 }
 
@@ -310,13 +310,13 @@ async fn malformed_push_bodies_get_a_band_three_answer_and_no_upstream_request()
     let log = fake.seen.clone();
     let port = start(fake, None, &up).await;
     let bodies = [
-        format!("{}0000", pkt("push-cert\0report-status\n")),
-        format!("{}0000", pkt("not a command\n")),
-        format!("{}0000", pkt("shallow not-a-sha\n")),
+        (format!("{}0000", pkt("push-cert\0report-status\n")), "A signed push is not accepted"),
+        (format!("{}0000", pkt("not a command\n")), "could not read the list of branches and tags"),
+        (format!("{}0000", pkt("shallow not-a-sha\n")), "could not read the list of branches and tags"),
     ];
-    for body in bodies {
+    for (body, reason) in bodies {
         let text = band_three(post(port, RECEIVE, body.into_bytes()).await).await;
-        assert!(text.contains(", so nothing went to GitHub."), "{text}");
+        assert!(text.contains(reason), "{text}");
     }
     assert!(seen.lock().unwrap().is_empty());
     assert!(log.lock().unwrap().is_empty());

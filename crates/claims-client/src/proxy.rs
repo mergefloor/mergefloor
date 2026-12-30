@@ -1,8 +1,9 @@
 //! The local git proxy. It has one GET route (info/refs) and one POST route (git-receive-pack). It asks the claim service before it forwards a push.
 
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io;
 use std::net::Ipv4Addr;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 
 use axum::Router;
 use axum::body::{Body, Bytes};
@@ -14,6 +15,7 @@ use gix_packetline::Channel;
 use gix_packetline::blocking_io::encode::{band_to_write, data_to_write, flush_to_write};
 use subtle::ConstantTimeEq;
 use tokio::sync::RwLock;
+use tracing::Instrument;
 
 use crate::error::{Error, WithCause};
 use crate::gate::{self, Claims, Verdict};
@@ -84,36 +86,66 @@ fn has_key<C>(proxy: &Proxy<C>, headers: &HeaderMap) -> bool {
         && headers.get(KEY_HEADER).is_some_and(|value| bool::from(value.as_bytes().ct_eq(proxy.key.as_bytes())))
 }
 
+/// A short random code that ties the text a person reads to the log lines of one request. It is not a secret.
+fn trace_code() -> String {
+    format!("{:08x}", RandomState::new().build_hasher().finish() >> 32)
+}
+
+/// Logs why a request failed or was refused, and returns the text for the person, with the trace code.
+fn told(text: &str, trace: &str) -> String {
+    tracing::warn!(error = text, "a request failed or was refused");
+    format!("{text} (trace code {trace})")
+}
+
+/// The plain HTTP answer of `error`.
+fn plain(error: &Error, trace: &str) -> Response {
+    (error.status(), told(&error.to_string(), trace)).into_response()
+}
+
+/// Gives the request its trace code. The span puts the code on every log line of the request.
 async fn handle<C: Claims>(State(proxy): State<Arc<Proxy<C>>>, request: Request) -> Response {
+    let trace = trace_code();
+    let span = tracing::warn_span!("request", %trace, path = request.uri().path());
+    answer(&proxy, request, &trace).instrument(span).await
+}
+
+async fn answer<C: Claims>(proxy: &Proxy<C>, request: Request, trace: &str) -> Response {
     let (parts, body) = request.into_parts();
     let host = format!("127.0.0.1:{}", proxy.port);
     if parts.headers.get(header::HOST).and_then(|v| v.to_str().ok()) != Some(host.as_str()) {
-        return refuse(body, Error::Host(proxy.port)).await;
+        return refuse(body, &Error::Host(proxy.port), trace).await;
     }
     if parts.headers.contains_key(header::ORIGIN) {
-        return refuse(body, Error::Origin).await;
+        return refuse(body, &Error::Origin, trace).await;
     }
-    if !has_key(&proxy, &parts.headers) {
-        return refuse(body, Error::Key).await;
+    if !has_key(proxy, &parts.headers) {
+        return refuse(body, &Error::Key, trace).await;
     }
     let Some(kind) = route(&parts.method, parts.uri.path(), parts.uri.query()) else {
-        return refuse(body, Error::Route).await;
+        return refuse(body, &Error::Route, trace).await;
     };
     let Some(repo) = gate::repo_of(parts.uri.path()) else {
-        return refuse(body, Error::Path).await;
+        return refuse(body, &Error::Path, trace).await;
     };
     match kind {
-        Route::Info => upstream(&proxy, Method::GET, &parts.uri, &parts.headers, None)
+        Route::Info => upstream(proxy, Method::GET, &parts.uri, &parts.headers, None)
             .await
-            .unwrap_or_else(IntoResponse::into_response),
-        Route::Push => push(&proxy, &repo, &parts.uri, &parts.headers, body).await,
+            .unwrap_or_else(|error| plain(&error, trace)),
+        Route::Push => push(proxy, &repo, &parts.uri, &parts.headers, body, trace).await,
     }
 }
 
-async fn push<C: Claims>(proxy: &Proxy<C>, repo: &str, uri: &Uri, headers: &HeaderMap, body: Body) -> Response {
+async fn push<C: Claims>(
+    proxy: &Proxy<C>,
+    repo: &str,
+    uri: &Uri,
+    headers: &HeaderMap,
+    body: Body,
+    trace: &str,
+) -> Response {
     let mut stream = body.into_data_stream();
     if headers.contains_key(header::CONTENT_ENCODING) {
-        return fail_push(&mut stream, Error::Encoding).await;
+        return fail_push(&mut stream, &Error::Encoding, trace).await;
     }
     let mut scanner = packet::Scanner::default();
     let mut seen = Vec::new();
@@ -123,16 +155,16 @@ async fn push<C: Claims>(proxy: &Proxy<C>, repo: &str, uri: &Uri, headers: &Head
                 seen.extend_from_slice(&chunk);
                 scanner.scan(&chunk)
             }
-            Some(Err(cause)) => return fail_push(&mut stream, Error::Body(cause)).await,
-            None => return fail_push(&mut stream, Error::Incomplete).await,
+            Some(Err(cause)) => return fail_push(&mut stream, &Error::Body(cause), trace).await,
+            None => return fail_push(&mut stream, &Error::Incomplete, trace).await,
         };
         match scan {
             Scan::Done(push) => break push,
             Scan::NeedMore => {}
-            Scan::Refused(Refusal::TooLarge) => return fail_push(&mut stream, Error::TooLarge).await,
-            Scan::Refused(Refusal::Certificate) => return fail_push(&mut stream, Error::Certificate).await,
-            Scan::Refused(Refusal::RefName) => return fail_push(&mut stream, Error::RefName).await,
-            Scan::Refused(Refusal::Malformed) => return fail_push(&mut stream, Error::Malformed).await,
+            Scan::Refused(Refusal::TooLarge) => return fail_push(&mut stream, &Error::TooLarge, trace).await,
+            Scan::Refused(Refusal::Certificate) => return fail_push(&mut stream, &Error::Certificate, trace).await,
+            Scan::Refused(Refusal::RefName) => return fail_push(&mut stream, &Error::RefName, trace).await,
+            Scan::Refused(Refusal::Malformed) => return fail_push(&mut stream, &Error::Malformed, trace).await,
         }
     };
     if push.refs.is_empty() {
@@ -141,13 +173,12 @@ async fn push<C: Claims>(proxy: &Proxy<C>, repo: &str, uri: &Uri, headers: &Head
         let probe = reqwest::Body::from(b"0000".to_vec());
         return match upstream(proxy, Method::POST, uri, headers, Some(probe)).await {
             Ok(response) => response,
-            Err(error) => fail_push(&mut stream, error).await,
+            Err(error) => fail_push(&mut stream, &error, trace).await,
         };
     }
     let Ok(token) = headers.get(CLAIM_HEADER).map(|value| value.to_str()).transpose() else {
-        tracing::warn!(repo, "the claim token is not plain text, the push is refused");
         drain(&mut stream, usize::MAX).await;
-        return refusal(&push, Error::ClaimToken);
+        return refusal(&push, &Error::ClaimToken, trace);
     };
     let verdict = match proxy.claims.check(repo, &push.refs, token).await {
         Ok(verdict) => verdict,
@@ -161,18 +192,26 @@ async fn push<C: Claims>(proxy: &Proxy<C>, repo: &str, uri: &Uri, headers: &Head
         Verdict::Refused(reason) => {
             // Git sends the whole pack before it reads the report. Drain it, or git shows only a hang-up.
             drain(&mut stream, usize::MAX).await;
-            refusal(&push, Error::Refused(reason))
+            refusal(&push, &Error::Refused(reason), trace)
         }
         Verdict::Allowed => {
             // The bytes already read go first, then the rest of the pack streams without buffering.
             let head = stream::once(std::future::ready(Ok::<Bytes, axum::Error>(Bytes::from(seen))));
-            let body = reqwest::Body::wrap_stream(head.chain(stream));
-            match upstream(proxy, Method::POST, uri, headers, Some(body)).await {
+            // reqwest hides why the body stopped, so the cause of a broken upload goes through a channel.
+            let (tell, broken) = mpsc::channel();
+            let body = head.chain(stream).map(move |chunk| {
+                chunk.map_err(|cause| {
+                    let _ = tell.send(cause);
+                    io::Error::other("the upload of the push broke")
+                })
+            });
+            let sent = upstream(proxy, Method::POST, uri, headers, Some(reqwest::Body::wrap_stream(body))).await;
+            match sent.map_err(|error| broken.try_recv().map_or(error, Error::Body)) {
                 Ok(response) => response,
                 // GitHub may have taken the push, so no ref is reported as rejected.
-                Err(error @ Error::Answer(_)) if push.side_band => remote_error(error),
-                Err(error @ Error::Answer(_)) => error.into_response(),
-                Err(error) => refusal(&push, error),
+                Err(error @ Error::Answer(_)) if push.side_band => remote_error(&error, trace),
+                Err(error @ Error::Answer(_)) => plain(&error, trace),
+                Err(error) => refusal(&push, &error, trace),
             }
         }
     }
@@ -180,29 +219,29 @@ async fn push<C: Claims>(proxy: &Proxy<C>, repo: &str, uri: &Uri, headers: &Head
 
 /// Discards the request body up to `MAX_REFUSED`, then answers with `error`. The sender may have no key, so it
 /// cannot hold the proxy with an endless body.
-async fn refuse(body: Body, error: Error) -> Response {
+async fn refuse(body: Body, error: &Error, trace: &str) -> Response {
     drain(&mut body.into_data_stream(), MAX_REFUSED).await;
-    error.into_response()
+    plain(error, trace)
 }
 
 /// Answers a push that failed before its command list was read. The refs are not known, so the answer names none.
-async fn fail_push<S>(stream: &mut S, error: Error) -> Response
+async fn fail_push<S>(stream: &mut S, error: &Error, trace: &str) -> Response
 where
     S: Stream<Item = Result<Bytes, axum::Error>> + Unpin,
 {
     // Unread bytes make the kernel reset the socket, and the reset drops the answer. Drain first.
     drain(stream, usize::MAX).await;
-    remote_error(error)
+    remote_error(error, trace)
 }
 
 /// Puts the text of `error` in a band 3 packet, which git prints as a remote error.
-fn remote_error(error: Error) -> Response {
-    let text = error.to_string();
+fn remote_error(error: &Error, trace: &str) -> Response {
+    let text = told(&error.to_string(), trace);
     let mut band = Vec::new();
     let written = band_to_write(Channel::Error, text.as_bytes(), &mut band).and_then(|_| flush_to_write(&mut band));
     if let Err(cause) = written {
         tracing::warn!(error = %cause.with_cause(), "could not write the reason of a failed push for git");
-        return error.into_response();
+        return (error.status(), text).into_response();
     }
     result(band)
 }
@@ -267,20 +306,21 @@ async fn upstream<C>(
 
 /// Answers a push that GitHub did not take. With `report-status`, git expects a report: every ref is `ng` with
 /// the text of `error`. Without it, `error` is the answer itself.
-fn refusal(push: &Push, error: Error) -> Response {
+fn refusal(push: &Push, error: &Error, trace: &str) -> Response {
     if !push.report {
-        return error.into_response();
+        return plain(error, trace);
     }
-    let text = match &error {
+    let text = match error {
         // git prints `rejected` before the text of a report, so the reason alone is enough.
         Error::Refused(reason) => reason.to_string(),
         other => other.to_string(),
     };
+    let text = told(&text, trace);
     match report(push, &text) {
         Ok(out) => result(out),
         Err(cause) => {
             tracing::warn!(error = %cause.with_cause(), "could not write the report of a refused push");
-            error.into_response()
+            (error.status(), text).into_response()
         }
     }
 }
@@ -329,5 +369,12 @@ mod tests {
         drain(&mut endless, 4096).await;
         drop(endless);
         assert_eq!(chunks, 4);
+    }
+
+    #[test]
+    fn each_trace_code_is_new_and_has_eight_hex_digits() {
+        let (one, two) = (trace_code(), trace_code());
+        assert_ne!(one, two);
+        assert!(one.len() == 8 && one.chars().all(|c| c.is_ascii_hexdigit()), "{one}");
     }
 }
