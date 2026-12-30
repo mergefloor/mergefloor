@@ -10,7 +10,7 @@ publish.workspace = true
 
 [dependencies]
 base64 = "0.22"
-getrandom = "0.2"
+getrandom = { version = "0.2", features = ["js", "std"] }
 hex = "0.4"
 jiff.workspace = true
 mergefloor-claims-api = { path = "../claims-api" }
@@ -19,6 +19,9 @@ serde_json.workspace = true
 sha2 = "0.11"
 thiserror.workspace = true
 tracing = "0.1"
+
+[dev-dependencies]
+tracing-subscriber = "0.3"
 
 [lints]
 workspace = true

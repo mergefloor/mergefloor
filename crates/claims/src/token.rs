@@ -4,10 +4,13 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sha2::{Digest, Sha256};
 
-/// Makes 32 random bytes as base64url text.
-fn secret() -> Result<String, getrandom::Error> {
+use crate::error::Error;
+
+/// Makes 32 random bytes as base64url text. A failure is also logged on the span, so an alert can see it.
+#[tracing::instrument(err(Debug))]
+fn secret() -> Result<String, Error> {
     let mut bytes = [0_u8; 32];
-    getrandom::getrandom(&mut bytes)?;
+    getrandom::getrandom(&mut bytes).map_err(Error::Random)?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
@@ -15,8 +18,8 @@ fn secret() -> Result<String, getrandom::Error> {
 ///
 /// # Errors
 ///
-/// Fails when the platform gives no random numbers.
-pub fn claim_token() -> Result<String, getrandom::Error> {
+/// Returns `Error::Random` when the platform gives no random numbers.
+pub fn claim_token() -> Result<String, Error> {
     Ok(format!("mfc_{}", secret()?))
 }
 
@@ -24,8 +27,8 @@ pub fn claim_token() -> Result<String, getrandom::Error> {
 ///
 /// # Errors
 ///
-/// Fails when the platform gives no random numbers.
-pub fn login_key(user: u64) -> Result<String, getrandom::Error> {
+/// Returns `Error::Random` when the platform gives no random numbers.
+pub fn login_key(user: u64) -> Result<String, Error> {
     Ok(format!("mfk_{user}_{}", secret()?))
 }
 
@@ -36,13 +39,17 @@ pub fn hash(secret: &str) -> String {
 }
 
 /// The GitHub user id that a login key names. The secret may contain `_`.
-#[must_use]
-pub fn key_user(key: &str) -> Option<u64> {
-    let (user, secret) = key.strip_prefix("mfk_")?.split_once('_')?;
+///
+/// # Errors
+///
+/// Returns `Error::LoginKey` for another shape.
+pub fn key_user(key: &str) -> Result<u64, Error> {
+    let parts = key.strip_prefix("mfk_").and_then(|rest| rest.split_once('_'));
+    let Some((user, secret)) = parts else { return Err(Error::LoginKey(None)) };
     if secret.is_empty() || !user.chars().all(|c| c.is_ascii_digit()) {
-        return None;
+        return Err(Error::LoginKey(None));
     }
-    user.parse().ok()
+    user.parse().map_err(|source| Error::LoginKey(Some(source)))
 }
 
 #[cfg(test)]
@@ -51,17 +58,18 @@ mod tests {
 
     #[test]
     fn key_user_reads_the_id_before_the_first_underscore_after_prefix() {
-        assert_eq!(key_user("mfk_11_ab_cd"), Some(11));
+        assert_eq!(key_user("mfk_11_ab_cd").unwrap(), 11);
     }
 
     #[test]
     fn key_user_refuses_other_shapes() {
-        assert_eq!(key_user("mfc_11_abc"), None);
-        assert_eq!(key_user("mfk_11_"), None);
-        assert_eq!(key_user("mfk_x_abc"), None);
-        assert_eq!(key_user("mfk_+11_abc"), None);
-        assert_eq!(key_user("mfk__abc"), None);
-        assert_eq!(key_user("mfk_11"), None);
+        assert!(matches!(key_user("mfc_11_abc"), Err(Error::LoginKey(_))));
+        assert!(matches!(key_user("mfk_11_"), Err(Error::LoginKey(_))));
+        assert!(matches!(key_user("mfk_x_abc"), Err(Error::LoginKey(_))));
+        assert!(matches!(key_user("mfk_+11_abc"), Err(Error::LoginKey(_))));
+        assert!(matches!(key_user("mfk__abc"), Err(Error::LoginKey(_))));
+        assert!(matches!(key_user("mfk_11"), Err(Error::LoginKey(_))));
+        assert!(matches!(key_user("mfk_99999999999999999999_abc"), Err(Error::LoginKey(Some(_)))));
     }
 
     #[test]
@@ -77,6 +85,12 @@ mod tests {
         let token = claim_token().ok();
         let key = login_key(7).ok();
         assert!(token.as_deref().is_some_and(|t| t.starts_with("mfc_") && t.len() == 4 + 43));
-        assert!(key.as_deref().is_some_and(|k| k.starts_with("mfk_7_") && key_user(k) == Some(7)));
+        assert!(key.as_deref().is_some_and(|k| k.starts_with("mfk_7_") && key_user(k).is_ok_and(|id| id == 7)));
+    }
+
+    #[test]
+    fn a_random_number_failure_keeps_its_source() {
+        let err = Error::Random(getrandom::Error::UNSUPPORTED);
+        assert!(std::error::Error::source(&err).is_some());
     }
 }
