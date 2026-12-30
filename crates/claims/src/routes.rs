@@ -74,8 +74,8 @@ mod tests {
 
     #[test]
     fn internal_routes_are_not_on_the_public_table() {
-        for (method, path) in INTERNAL {
-            assert!(!PUBLIC.iter().any(|(m, p)| m == method && p == path), "{method} {path}");
+        for (_, path) in INTERNAL {
+            assert!(!PUBLIC.iter().any(|(_, p)| matches(p, path) || matches(path, p)), "{path}");
         }
     }
 }

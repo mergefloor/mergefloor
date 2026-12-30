@@ -5,7 +5,7 @@
 pub struct PrUrl {
     pub owner: String,
     pub repo: String,
-    pub number: i64,
+    pub number: u64,
 }
 
 impl PrUrl {
@@ -28,7 +28,7 @@ pub fn parse_pr(url: &str) -> Option<PrUrl> {
     if !number.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }
-    let number: i64 = number.parse().ok().filter(|n| *n > 0)?;
+    let number: u64 = number.parse().ok().filter(|n| *n > 0)?;
     Some(PrUrl { owner: owner.to_lowercase(), repo: repo.to_lowercase(), number })
 }
 

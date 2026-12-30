@@ -38,7 +38,7 @@ pub fn is_live(entry: &Entry, now: i64) -> bool {
 /// The lease end after a renew or an allowed push.
 #[must_use]
 pub fn extended_ms(now: i64) -> i64 {
-    now + LEASE_MS
+    now.saturating_add(LEASE_MS)
 }
 
 /// True when a new claim is possible: there is no claim, or the current one has ended.
@@ -123,13 +123,16 @@ pub fn view(entry: &Entry) -> Result<Claim, Error> {
     })
 }
 
-/// Writes a time as RFC 3339 in UTC.
+/// Writes a time as RFC 3339 in UTC. A failure is also logged, so an alert can see it.
 ///
 /// # Errors
 ///
 /// Returns `Error::Time` when `ms` is outside the range of a date.
 pub fn stamp(ms: i64) -> Result<String, Error> {
-    jiff::Timestamp::from_millisecond(ms).map(|t| t.to_string()).map_err(|source| Error::Time { ms, source })
+    jiff::Timestamp::from_millisecond(ms).map(|t| t.to_string()).map_err(|source| {
+        tracing::error!(ms, error = %source, "a stored time is outside the range of a date");
+        Error::Time { ms, source }
+    })
 }
 
 #[cfg(test)]
