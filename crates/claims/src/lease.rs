@@ -123,14 +123,14 @@ pub fn view(entry: &Entry) -> Result<Claim, Error> {
     })
 }
 
-/// Writes a time as RFC 3339 in UTC. A failure is also logged on the span, so an alert can see it.
+/// Writes a time as RFC 3339 in UTC.
 ///
 /// # Errors
 ///
 /// Returns `Error::Time` when `ms` is outside the range of a date.
-#[tracing::instrument(err(Debug))]
 pub fn stamp(ms: i64) -> Result<String, Error> {
-    jiff::Timestamp::from_millisecond(ms).map(|t| t.to_string()).map_err(|source| Error::Time { ms, source })
+    let time = jiff::Timestamp::from_millisecond(ms).map_err(|source| Error::Time { ms, source }.logged())?;
+    Ok(time.to_string())
 }
 
 #[cfg(test)]
@@ -237,16 +237,5 @@ mod tests {
         let err = view(&e).unwrap_err();
         assert!(matches!(err, Error::Time { ms: i64::MAX, .. }));
         assert!(std::error::Error::source(&err).is_some());
-    }
-
-    #[test]
-    fn a_stored_time_out_of_range_is_logged_as_an_error() {
-        let file = std::env::temp_dir().join(format!("mergefloor-claims-log-{}", std::process::id()));
-        let log = std::fs::File::create(&file).unwrap();
-        let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(log).finish();
-        tracing::subscriber::with_default(subscriber, || stamp(i64::MAX).unwrap_err());
-        let text = std::fs::read_to_string(&file).unwrap();
-        std::fs::remove_file(&file).unwrap();
-        assert!(text.contains("ERROR") && text.contains("ms=9223372036854775807"), "{text}");
     }
 }

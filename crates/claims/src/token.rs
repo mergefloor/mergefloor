@@ -6,11 +6,10 @@ use sha2::{Digest, Sha256};
 
 use crate::error::Error;
 
-/// Makes 32 random bytes as base64url text. A failure is also logged on the span, so an alert can see it.
-#[tracing::instrument(err(Debug))]
+/// Makes 32 random bytes as base64url text.
 fn secret() -> Result<String, Error> {
     let mut bytes = [0_u8; 32];
-    getrandom::getrandom(&mut bytes).map_err(Error::Random)?;
+    getrandom::getrandom(&mut bytes).map_err(|source| Error::Random(source).logged())?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
@@ -44,12 +43,13 @@ pub fn hash(secret: &str) -> String {
 ///
 /// Returns `Error::LoginKey` for another shape.
 pub fn key_user(key: &str) -> Result<u64, Error> {
+    let bad = |source| Error::LoginKey(source).logged();
     let parts = key.strip_prefix("mfk_").and_then(|rest| rest.split_once('_'));
-    let Some((user, secret)) = parts else { return Err(Error::LoginKey(None)) };
+    let Some((user, secret)) = parts else { return Err(bad(None)) };
     if secret.is_empty() || !user.chars().all(|c| c.is_ascii_digit()) {
-        return Err(Error::LoginKey(None));
+        return Err(bad(None));
     }
-    user.parse().map_err(|source| Error::LoginKey(Some(source)))
+    user.parse().map_err(|source| bad(Some(source)))
 }
 
 #[cfg(test)]

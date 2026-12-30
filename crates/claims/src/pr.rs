@@ -24,14 +24,15 @@ impl PrUrl {
 ///
 /// Returns `Error::PrUrl` for another shape.
 pub fn parse_pr(url: &str) -> Result<PrUrl, Error> {
+    let bad = |source| Error::PrUrl(source).logged();
     let parts: Vec<&str> = url.strip_prefix("https://github.com/").unwrap_or_default().split('/').collect();
-    let [owner, repo, "pull", number] = parts[..] else { return Err(Error::PrUrl(None)) };
+    let [owner, repo, "pull", number] = parts[..] else { return Err(bad(None)) };
     if !is_owner(owner) || !is_repo(repo) || !number.chars().all(|c| c.is_ascii_digit()) {
-        return Err(Error::PrUrl(None));
+        return Err(bad(None));
     }
-    let number: u64 = number.parse().map_err(|source| Error::PrUrl(Some(source)))?;
+    let number: u64 = number.parse().map_err(|source| bad(Some(source)))?;
     if number == 0 {
-        return Err(Error::PrUrl(None));
+        return Err(bad(None));
     }
     Ok(PrUrl { owner: owner.to_lowercase(), repo: repo.to_lowercase(), number })
 }
