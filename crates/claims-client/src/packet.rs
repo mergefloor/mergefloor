@@ -11,9 +11,13 @@ pub const MAX_COMMANDS: usize = 1024 * 1024;
 /// Why a request body cannot be read as a push.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// The command list is too long: the server answers 413.
+    /// The command list is too long.
     TooLarge,
-    /// The body is malformed or uses a push certificate: the server answers 400.
+    /// The push is signed: it starts with a push certificate.
+    Certificate,
+    /// A ref name is not UTF-8.
+    RefName,
+    /// The command list does not have the form that git sends.
     Malformed,
 }
 
@@ -111,7 +115,7 @@ fn step(line: PacketLineRef<'_>, refs: &mut Vec<String>, caps: &mut Vec<String>)
 fn command(data: &[u8], refs: &mut Vec<String>, caps: &mut Vec<String>) -> Result<(), Refusal> {
     let line = data.strip_suffix(b"\n").unwrap_or(data);
     if line.starts_with(b"push-cert") {
-        return Err(Refusal::Malformed);
+        return Err(Refusal::Certificate);
     }
     // A shallow clone sends its boundary commits first. They are not refs.
     if let Some(sha) = line.strip_prefix(b"shallow ") {
@@ -133,7 +137,7 @@ fn command(data: &[u8], refs: &mut Vec<String>, caps: &mut Vec<String>) -> Resul
     }
     let name = String::from_utf8(name.to_vec()).map_err(|cause| {
         tracing::warn!(error = %cause.with_cause(), "a ref name of a push is not UTF-8");
-        Refusal::Malformed
+        Refusal::RefName
     })?;
     refs.push(name);
     Ok(())
@@ -201,7 +205,15 @@ mod tests {
     #[test]
     fn refuses_push_certificates() {
         let body = format!("{}0000", pkt("push-cert\0report-status\n"));
-        assert_eq!(scan_all(body.as_bytes()), Scan::Refused(Refusal::Malformed));
+        assert_eq!(scan_all(body.as_bytes()), Scan::Refused(Refusal::Certificate));
+    }
+
+    #[test]
+    fn refuses_a_ref_name_that_is_not_utf_8() {
+        let mut body = format!("{}0000", pkt(&format!("{OLD} {NEW} refs/heads/a?b\n"))).into_bytes();
+        let bad = body.iter().position(|b| *b == b'?').unwrap();
+        body[bad] = 0xff;
+        assert_eq!(scan_all(&body), Scan::Refused(Refusal::RefName));
     }
 
     #[test]

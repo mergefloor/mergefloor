@@ -262,3 +262,15 @@ async fn a_push_fails_with_the_reason_when_github_drops_the_push() {
     assert!(stderr(&push).contains("The push may be complete"), "{}", stderr(&push));
     assert!(!stderr(&push).contains("rejected"), "{}", stderr(&push));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claim_token_that_is_not_plain_text_stops_the_push_and_names_the_token() {
+    let rig = rig("bad-token").await;
+    rig.commit(&rig.work(), "data.bin", 1024, 111).await;
+    let extra = format!("http.{}.extraHeader=X-Claim: tü", rig.proxy_root);
+    let push = rig.git(&rig.work(), &["-c", extra.as_str(), "push", &rig.proxy_url, &format!("HEAD:{LOCKED}")]).await;
+    assert!(!push.status.success());
+    assert!(stderr(&push).contains("The claim token in the X-Claim header is not plain text"), "{}", stderr(&push));
+    assert!(rig.claims.checks.lock().unwrap().is_empty());
+    assert_eq!(rig.server_ref(LOCKED).await, None);
+}

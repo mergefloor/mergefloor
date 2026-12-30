@@ -130,6 +130,8 @@ async fn push<C: Claims>(proxy: &Proxy<C>, repo: &str, uri: &Uri, headers: &Head
             Scan::Done(push) => break push,
             Scan::NeedMore => {}
             Scan::Refused(Refusal::TooLarge) => return fail_push(&mut stream, Error::TooLarge).await,
+            Scan::Refused(Refusal::Certificate) => return fail_push(&mut stream, Error::Certificate).await,
+            Scan::Refused(Refusal::RefName) => return fail_push(&mut stream, Error::RefName).await,
             Scan::Refused(Refusal::Malformed) => return fail_push(&mut stream, Error::Malformed).await,
         }
     };
@@ -142,13 +144,11 @@ async fn push<C: Claims>(proxy: &Proxy<C>, repo: &str, uri: &Uri, headers: &Head
             Err(error) => fail_push(&mut stream, error).await,
         };
     }
-    let token = headers.get(CLAIM_HEADER).and_then(|value| {
-        let text = value.to_str();
-        if text.is_err() {
-            tracing::warn!(repo, "the claim token is not plain text, the check runs without it");
-        }
-        text.ok()
-    });
+    let Ok(token) = headers.get(CLAIM_HEADER).map(|value| value.to_str()).transpose() else {
+        tracing::warn!(repo, "the claim token is not plain text, the push is refused");
+        drain(&mut stream, usize::MAX).await;
+        return refusal(&push, Error::ClaimToken);
+    };
     let verdict = match proxy.claims.check(repo, &push.refs, token).await {
         Ok(verdict) => verdict,
         Err(cause) => {

@@ -316,7 +316,7 @@ async fn malformed_push_bodies_get_a_band_three_answer_and_no_upstream_request()
     ];
     for body in bodies {
         let text = band_three(post(port, RECEIVE, body.into_bytes()).await).await;
-        assert!(text.contains("the list of branches and tags of the push, so nothing went to GitHub."), "{text}");
+        assert!(text.contains(", so nothing went to GitHub."), "{text}");
     }
     assert!(seen.lock().unwrap().is_empty());
     assert!(log.lock().unwrap().is_empty());

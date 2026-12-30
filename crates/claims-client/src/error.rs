@@ -46,6 +46,16 @@ pub enum Error {
         "The proxy could not read the list of branches and tags of the push, so nothing went to GitHub. Run the push again. If it fails again, report it at https://github.com/mergefloor/mergefloor/issues."
     )]
     Malformed,
+    #[error("A signed push is not accepted, so nothing went to GitHub. Run the push again with `--no-signed`.")]
+    Certificate,
+    #[error(
+        "The name of a branch or tag in the push is not UTF-8 text, so nothing went to GitHub. Rename it, then run the push again."
+    )]
+    RefName,
+    #[error(
+        "The claim token in the X-Claim header is not plain text, so nothing went to GitHub. Claim the pull request again with `mergefloor claim`."
+    )]
+    ClaimToken,
     #[error("The push request body could not be read: {}. Run the push again.", .0.with_cause())]
     Body(#[source] axum::Error),
     #[error(
@@ -67,6 +77,8 @@ pub enum Error {
     Bind { port: u16, source: std::io::Error },
 }
 
+/// The plain HTTP answer. A push gets its text in a git packet with status 200 instead, because git does not show
+/// the body of a failed POST. See `remote_error` and `refusal` in `proxy.rs`.
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
         let status = match &self {
@@ -78,7 +90,13 @@ impl IntoResponse for Error {
             | Self::Login
             | Self::Refused(_) => StatusCode::FORBIDDEN,
             Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
-            Self::Incomplete | Self::Malformed | Self::Body(_) | Self::Path => StatusCode::BAD_REQUEST,
+            Self::Incomplete
+            | Self::Malformed
+            | Self::Certificate
+            | Self::RefName
+            | Self::ClaimToken
+            | Self::Body(_)
+            | Self::Path => StatusCode::BAD_REQUEST,
             Self::Unreachable(_) | Self::Answer(_) | Self::Bind { .. } => StatusCode::BAD_GATEWAY,
         };
         (status, self.to_string()).into_response()
