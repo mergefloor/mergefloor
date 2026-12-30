@@ -18,7 +18,7 @@ pub enum Reason {
         "The login key is missing or was refused. Run `mergefloor login`. It is not known yet if this repo uses pull request claims."
     )]
     LoginUnknown,
-    /// The message of the claims service, or of a failure on the way to GitHub, as it is.
+    /// The message of the claims service, as it is.
     #[error("{0}")]
     Service(String),
 }
@@ -42,7 +42,9 @@ pub enum Error {
     TooLarge,
     #[error("The push request ended before the end of its list of branches and tags. Run the push again.")]
     Incomplete,
-    #[error("The proxy could not read the list of branches and tags of the push. Update git, then run the push again.")]
+    #[error(
+        "The proxy could not read the list of branches and tags of the push, so nothing went to GitHub. Run the push again. If it fails again, report it at https://github.com/mergefloor/mergefloor/issues."
+    )]
     Malformed,
     #[error("The push request body could not be read: {}. Run the push again.", .0.with_cause())]
     Body(#[source] axum::Error),

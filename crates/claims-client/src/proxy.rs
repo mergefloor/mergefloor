@@ -15,7 +15,7 @@ use gix_packetline::blocking_io::encode::{band_to_write, data_to_write, flush_to
 use subtle::ConstantTimeEq;
 use tokio::sync::RwLock;
 
-use crate::error::{Error, Reason, WithCause};
+use crate::error::{Error, WithCause};
 use crate::gate::{self, Claims, Verdict};
 use crate::packet::{self, Push, Refusal, Scan};
 
@@ -161,7 +161,7 @@ async fn push<C: Claims>(proxy: &Proxy<C>, repo: &str, uri: &Uri, headers: &Head
         Verdict::Refused(reason) => {
             // Git sends the whole pack before it reads the report. Drain it, or git shows only a hang-up.
             drain(&mut stream, usize::MAX).await;
-            refusal(&push, &reason)
+            refusal(&push, Error::Refused(reason))
         }
         Verdict::Allowed => {
             // The bytes already read go first, then the rest of the pack streams without buffering.
@@ -172,7 +172,7 @@ async fn push<C: Claims>(proxy: &Proxy<C>, repo: &str, uri: &Uri, headers: &Head
                 // GitHub may have taken the push, so no ref is reported as rejected.
                 Err(error @ Error::Answer(_)) if push.side_band => remote_error(error),
                 Err(error @ Error::Answer(_)) => error.into_response(),
-                Err(error) => refusal(&push, &Reason::Service(error.to_string())),
+                Err(error) => refusal(&push, error),
             }
         }
     }
@@ -265,17 +265,22 @@ async fn upstream<C>(
     Ok(response)
 }
 
-/// Answers a refused push. With `report-status`, git expects a report: every ref is `ng` with the reason.
-/// Without it, the refusal is the answer itself.
-fn refusal(push: &Push, reason: &Reason) -> Response {
+/// Answers a push that GitHub did not take. With `report-status`, git expects a report: every ref is `ng` with
+/// the text of `error`. Without it, `error` is the answer itself.
+fn refusal(push: &Push, error: Error) -> Response {
     if !push.report {
-        return Error::Refused(reason.clone()).into_response();
+        return error.into_response();
     }
-    match report(push, &reason.to_string()) {
+    let text = match &error {
+        // git prints `rejected` before the text of a report, so the reason alone is enough.
+        Error::Refused(reason) => reason.to_string(),
+        other => other.to_string(),
+    };
+    match report(push, &text) {
         Ok(out) => result(out),
         Err(cause) => {
             tracing::warn!(error = %cause.with_cause(), "could not write the report of a refused push");
-            Error::Refused(reason.clone()).into_response()
+            error.into_response()
         }
     }
 }

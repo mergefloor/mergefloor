@@ -282,6 +282,10 @@ async fn an_unreachable_upstream_on_the_push_route_is_reported_in_the_report() {
     let answer = post(port, RECEIVE, push_body(&["refs/heads/a"], "report-status")).await;
     let text = report_text(&answer.bytes().await.unwrap(), false);
     assert!(text.contains("ng refs/heads/a GitHub does not answer"), "{text}");
+    let answer = post(port, RECEIVE, push_body(&["refs/heads/a"], "")).await;
+    assert_eq!(answer.status(), 502, "without report-status the status names the failure");
+    let text = answer.text().await.unwrap();
+    assert!(text.starts_with("GitHub does not answer: "), "{text}");
 }
 
 #[tokio::test]
@@ -312,10 +316,7 @@ async fn malformed_push_bodies_get_a_band_three_answer_and_no_upstream_request()
     ];
     for body in bodies {
         let text = band_three(post(port, RECEIVE, body.into_bytes()).await).await;
-        assert!(
-            text.contains("The proxy could not read the list of branches and tags of the push. Update git"),
-            "{text}"
-        );
+        assert!(text.contains("the list of branches and tags of the push, so nothing went to GitHub."), "{text}");
     }
     assert!(seen.lock().unwrap().is_empty());
     assert!(log.lock().unwrap().is_empty());
