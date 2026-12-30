@@ -126,7 +126,9 @@ fn command(data: &[u8], refs: &mut Vec<String>, caps: &mut Vec<String>) -> Resul
     let (Some(old), Some(new), Some(name)) = (parts.next(), parts.next(), parts.next()) else {
         return Err(Refusal::Malformed);
     };
-    if !is_hex(old) || !is_hex(new) || name.is_empty() {
+    // Git allows none of these bytes in a ref name.
+    let is_bad = |b: &u8| b.is_ascii_control() || b" ~^:?*[\\".contains(b);
+    if !is_hex(old) || !is_hex(new) || name.is_empty() || name.iter().any(is_bad) {
         return Err(Refusal::Malformed);
     }
     let name = String::from_utf8(name.to_vec()).map_err(|cause| {
@@ -206,6 +208,14 @@ mod tests {
     fn refuses_a_bad_command_line() {
         let body = format!("{}0000", pkt("not a command\n"));
         assert_eq!(scan_all(body.as_bytes()), Scan::Refused(Refusal::Malformed));
+    }
+
+    #[test]
+    fn refuses_a_ref_name_with_a_byte_that_git_does_not_allow() {
+        for bad in [' ', '\t', '\r', '\x1b', '\x7f', '~', '^', ':', '?', '*', '[', '\\'] {
+            let body = format!("{}0000", pkt(&format!("{OLD} {NEW} refs/heads/a{bad}b\n")));
+            assert_eq!(scan_all(body.as_bytes()), Scan::Refused(Refusal::Malformed), "{bad:?}");
+        }
     }
 
     #[test]

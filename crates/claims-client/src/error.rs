@@ -28,7 +28,7 @@ pub enum Reason {
 pub enum Error {
     #[error("The Host header must be 127.0.0.1:{0}. Run `mergefloor proxy install` again.")]
     Host(u16),
-    #[error("Requests from a browser are not accepted")]
+    #[error("Requests from a browser are not accepted. Run `git push` in a terminal.")]
     Origin,
     #[error(
         "Only git push over HTTP is accepted: GET /owner/repo.git/info/refs?service=git-receive-pack and POST /owner/repo.git/git-receive-pack"
@@ -46,7 +46,9 @@ pub enum Error {
     Malformed,
     #[error("The push request body could not be read: {}. Run the push again.", .0.with_cause())]
     Body(#[source] axum::Error),
-    #[error("The repo path must be owner/repo, with only letters, digits, '-', '_' and '.'")]
+    #[error(
+        "The repo path must be owner/repo, with only letters, digits, '-', '_' and '.', and no '.' or '..' as a name. Correct the remote URL with `git remote set-url`."
+    )]
     Path,
     #[error("GitHub refused the login of the proxy. Run `gh auth login`, then `mergefloor proxy install` again.")]
     Login,
