@@ -1623,6 +1623,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "mergefloor-claims"
+version = "0.12.0"
+dependencies = [
+ "base64 0.22.1",
+ "getrandom 0.2.17",
+ "hex",
+ "jiff",
+ "mergefloor-claims-api",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+]
+
+[[package]]
 name = "mergefloor-claims-api"
 version = "0.12.0"
 dependencies = [
