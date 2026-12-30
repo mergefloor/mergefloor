@@ -30,28 +30,11 @@ pub fn is_head(pull: &Value, branches: &[&str]) -> bool {
         && pull["head"]["ref"].as_str().is_some_and(|branch| branches.contains(&branch))
 }
 
-/// Percent-encodes a query value. Unreserved characters stay.
-#[must_use]
-pub fn pct(text: &str) -> String {
-    text.bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
-            _ => format!("%{b:02X}"),
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
-
-    #[test]
-    fn pct_keeps_unreserved_and_encodes_the_rest() {
-        assert_eq!(pct("a-b_c.d~"), "a-b_c.d~");
-        assert_eq!(pct("owner:feat/x"), "owner%3Afeat%2Fx");
-    }
 
     #[test]
     fn push_and_read_permissions() {

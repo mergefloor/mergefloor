@@ -17,6 +17,7 @@ mergefloor-claims-api = { path = "../claims-api" }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
+thiserror.workspace = true
 
 [lints]
 workspace = true

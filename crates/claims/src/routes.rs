@@ -35,6 +35,9 @@ pub fn matches(pattern: &str, path: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// The keys of a path item that are HTTP methods. Others, such as `parameters`, are not.
+    const HTTP_METHODS: [&str; 8] = ["get", "put", "post", "delete", "patch", "head", "options", "trace"];
+
     #[test]
     fn every_v1_route_is_in_the_openapi_document() {
         let doc = mergefloor_claims_api::openapi_3_0();
@@ -43,7 +46,9 @@ mod tests {
             if !path.starts_with("/v1") {
                 continue;
             }
-            for method in item.as_object().into_iter().flat_map(|m| m.keys()) {
+            for method in
+                item.as_object().into_iter().flat_map(|m| m.keys()).filter(|m| HTTP_METHODS.contains(&m.as_str()))
+            {
                 documented.push((method.to_uppercase(), path.clone()));
             }
         }

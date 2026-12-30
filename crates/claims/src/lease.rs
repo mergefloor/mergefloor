@@ -3,6 +3,8 @@
 use mergefloor_claims_api::{Claim, ClaimState};
 use serde::{Deserialize, Serialize};
 
+use crate::error::Error;
+
 /// A lease lasts this long, until a renew or an allowed push extends it.
 pub const LEASE_MS: i64 = 30 * 60 * 1000;
 /// A claim never lasts longer than this after it starts.
@@ -13,7 +15,7 @@ pub const MAX_MS: i64 = 3 * 60 * 60 * 1000;
 pub struct Entry {
     pub pr: String,
     pub repo: String,
-    pub number: i64,
+    pub number: u64,
     pub branch: String,
     pub holder: String,
     pub token_hash: String,
@@ -24,7 +26,7 @@ pub struct Entry {
 /// The time when the claim ends: the lease end, or 3 hours after the claim, whichever is first.
 #[must_use]
 pub fn ends_ms(entry: &Entry) -> i64 {
-    entry.expires_ms.min(entry.claimed_ms + MAX_MS)
+    entry.expires_ms.min(entry.claimed_ms.saturating_add(MAX_MS))
 }
 
 /// True while the claim still holds the PR.
@@ -39,7 +41,7 @@ pub fn extended_ms(now: i64) -> i64 {
     now + LEASE_MS
 }
 
-/// Makes a new claim, when none is live.
+/// True when a new claim is possible: there is no claim, or the current one has ended.
 #[must_use]
 pub fn can_claim(current: Option<&Entry>, now: i64) -> bool {
     current.is_none_or(|e| !is_live(e, now))
@@ -104,24 +106,30 @@ pub fn push(current: Option<&Entry>, token_hash: Option<&str>, now: i64) -> Push
 }
 
 /// Makes the answer for one claim. Its `expires_at` is the effective end.
-#[must_use]
-pub fn view(entry: &Entry) -> Claim {
-    Claim {
+///
+/// # Errors
+///
+/// Returns `Error::Time` when a stored time is outside the range of a date.
+pub fn view(entry: &Entry) -> Result<Claim, Error> {
+    Ok(Claim {
         pr: entry.pr.clone(),
         repo: entry.repo.clone(),
-        number: entry.number as u64,
+        number: entry.number,
         branch: entry.branch.clone(),
         holder: entry.holder.clone(),
-        claimed_at: stamp(entry.claimed_ms),
-        expires_at: stamp(ends_ms(entry)),
-        ends_at_latest: stamp(entry.claimed_ms + MAX_MS),
-    }
+        claimed_at: stamp(entry.claimed_ms)?,
+        expires_at: stamp(ends_ms(entry))?,
+        ends_at_latest: stamp(entry.claimed_ms.saturating_add(MAX_MS))?,
+    })
 }
 
 /// Writes a time as RFC 3339 in UTC.
-#[must_use]
-pub fn stamp(ms: i64) -> String {
-    jiff::Timestamp::from_millisecond(ms).map_or_else(|_| String::new(), |t| t.to_string())
+///
+/// # Errors
+///
+/// Returns `Error::Time` when `ms` is outside the range of a date.
+pub fn stamp(ms: i64) -> Result<String, Error> {
+    jiff::Timestamp::from_millisecond(ms).map(|t| t.to_string()).map_err(|source| Error::Time { ms, source })
 }
 
 #[cfg(test)]
@@ -215,9 +223,18 @@ mod tests {
     #[test]
     fn view_shows_the_effective_end_and_the_3_hour_cap() {
         let e = entry(START + 5 * MAX_MS);
-        let c = view(&e);
-        assert_eq!(c.expires_at, stamp(START + MAX_MS));
-        assert_eq!(c.ends_at_latest, stamp(START + MAX_MS));
-        assert_eq!(c.claimed_at, stamp(START));
+        let c = view(&e).unwrap();
+        assert_eq!(c.expires_at, stamp(START + MAX_MS).unwrap());
+        assert_eq!(c.ends_at_latest, stamp(START + MAX_MS).unwrap());
+        assert_eq!(c.claimed_at, stamp(START).unwrap());
+    }
+
+    #[test]
+    fn a_stored_time_out_of_range_is_an_error_with_a_source() {
+        let mut e = entry(START + LEASE_MS);
+        e.claimed_ms = i64::MAX;
+        let err = view(&e).unwrap_err();
+        assert!(matches!(err, Error::Time { ms: i64::MAX, .. }));
+        assert!(std::error::Error::source(&err).is_some());
     }
 }
