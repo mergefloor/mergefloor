@@ -12,3 +12,5 @@ exclude:
   - "**/pnpm-lock.yaml"
   - "Cargo.lock"
   - "public/vendor/**"
+  # Generated file, like the lock files above: written by a test, not by hand.
+  - "crates/claims-api/openapi.json"
