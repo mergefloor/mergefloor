@@ -114,11 +114,15 @@ impl Runner {
         }
     }
 
-    /// Saves the changes of the store.
+    /// Saves the changes of the store. After a failure, the next save has them again.
     pub fn save(&self) -> anyhow::Result<()> {
         let mut database = lock(&self.database);
         let writes = self.engine.store().take_writes();
-        Ok(database.save(&writes)?)
+        let result = database.save(&writes);
+        if result.is_err() {
+            self.engine.store().put_back(writes);
+        }
+        Ok(result?)
     }
 
     /// Gives the engine a fresh token. A failure is not fatal, because the person can sign in later.

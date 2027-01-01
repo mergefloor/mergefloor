@@ -120,6 +120,17 @@ impl Store {
         removed.chain(self.entries.take_writes()).chain(self.docs.take_writes()).collect()
     }
 
+    /// Takes back writes that the host could not save. The next writes have them again, with the newest values.
+    pub fn put_back(&mut self, writes: Vec<Write>) {
+        for write in writes {
+            match write {
+                Write::PutDoc { key, .. } | Write::DeleteDoc { key } => self.docs.mark_changed(key),
+                Write::PutBlock { repo, block, .. } => self.entries.mark_changed(repo, block),
+                Write::DeleteBlocks { repo } => self.removed.push(repo),
+            }
+        }
+    }
+
     pub fn repos(&self) -> impl Iterator<Item = &Repo> {
         self.repos.values()
     }
