@@ -1,5 +1,6 @@
 /** Starts the real Worker in Miniflare, with a fake GitHub behind it. */
 import { createHmac, generateKeyPairSync } from 'node:crypto'
+import { globSync } from 'node:fs'
 import { join } from 'node:path'
 import { convertV4MiniflareOptions, Miniflare, Response as MfResponse, type Request as MfRequest } from 'miniflare'
 
@@ -118,7 +119,9 @@ export async function startService() {
   const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } })
   const service = new Miniflare(convertV4MiniflareOptions({
     name: SCRIPT, compatibilityDate: '2026-12-01', modulesRoot: build,
-    modules: [{ type: 'ESModule', path: join(build, 'index.js') }, { type: 'CompiledWasm', path: join(build, 'index_bg.wasm') }],
+    // The first module is the entry. The names of the folders in `snippets` change with each version of `worker`.
+    modules: [...['index.js', 'index_bg.js', ...globSync('snippets/**/*.js', { cwd: build })].map((file) => ({ type: 'ESModule' as const, path: join(build, file) })),
+      { type: 'CompiledWasm', path: join(build, 'index_bg.wasm') }],
     durableObjects: { ACCOUNTS: { className: 'AccountData', useSQLite: true } },
     assets: { directory: join(crate, '../../public'), binding: 'ASSETS', routerConfig: { has_user_worker: true }, assetConfig: { html_handling: 'none' } },
     bindings: {
