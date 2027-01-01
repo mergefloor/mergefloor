@@ -85,6 +85,26 @@ fn a_focus_topic_makes_an_area_and_wins_over_all_rules() {
 }
 
 #[test]
+fn a_focus_topic_finds_an_area_with_marks_or_accents_in_its_name() {
+    for (name, topic) in [("Docs (old)", "focus-docs-old"), ("(Beta) web", "focus-beta-web"), ("Café", "focus-cafe")] {
+        let areas = [Area { name: name.into(), patterns: "fl/none".into(), slot: 0 }];
+        let repos = [repo("fl/web", &[topic])];
+        let all = with_topic_areas(&areas, &repos.each_ref());
+        assert_eq!(all, areas, "{topic} makes no second area");
+        assert_eq!(AreaFinder::new(&all, &repos.each_ref()).area_of("fl/web"), name);
+    }
+}
+
+#[test]
+fn a_focus_topic_with_extra_hyphens_makes_an_area_that_finds_its_repo() {
+    let repos = [repo("fl/web", &["focus-docs-"]), repo("fl/ads", &["focus-docs"]), repo("fl/x", &["focus-"])];
+    let all = with_topic_areas(&[], &repos.each_ref());
+    assert_eq!(all, [Area { name: "Docs".into(), patterns: String::new(), slot: 0 }]);
+    let finder = AreaFinder::new(&all, &repos.each_ref());
+    assert_eq!(repos.each_ref().map(|r| finder.area_of(&r.name)), ["Docs", "Docs", "Other"]);
+}
+
+#[test]
 fn a_pr_that_opens_and_merges_in_the_period_counts_once_and_shares_add_up() {
     let repos = ["fl/web", "fl/landing", "me/tool-x"].map(|name| repo(name, &[]));
     let prs = [
