@@ -18,6 +18,7 @@ use crate::{
     quota::{LOOK_BACK, QuotaPoint, QuotaSample, Way, quota_graph, runs_out_at},
     repos::{Area, AreaFinder, OTHER, RepoFilter, TrackedRepo, with_topic_areas},
     span::{DAY, Span, SpanQuery},
+    store::limits::Limits,
 };
 
 const MAX_OPEN_ROWS: usize = 1000;
@@ -92,6 +93,7 @@ pub struct DashboardData<'a> {
     pub repos: Vec<&'a TrackedRepo>,
     pub patterns: Vec<String>,
     pub areas: Vec<Area>,
+    pub limits: Limits,
     pub prs: Vec<&'a TrackedPullRequest>,
     /// The links of all repos and all times, because an issue counts at its first merge.
     pub issue_links: Vec<&'a IssueLink>,
@@ -112,6 +114,7 @@ pub struct Dashboard<'a> {
     total: pace::Summary,
     repos: Vec<RepoReport<'a>>,
     areas: &'a [Area],
+    limits: &'a Limits,
     no_area: Vec<&'a str>,
     topic_areas: Vec<String>,
     trends: trends::Trends,
@@ -193,6 +196,7 @@ pub fn build_dashboard<'a>(data: &'a DashboardData<'a>, request: &'a Request, no
             })
             .collect(),
         areas: &data.areas,
+        limits: &data.limits,
         no_area: data.repos.iter().map(|r| r.name.as_str()).filter(|r| areas.area_of(r) == OTHER).collect(),
         topic_areas: all_areas[data.areas.len()..].iter().map(|a| a.name.clone()).collect(),
         trends: trends::Trends::new(&prs, span, *stale_days),

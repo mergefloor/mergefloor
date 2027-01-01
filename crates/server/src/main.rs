@@ -5,6 +5,7 @@ mod database;
 mod demo;
 mod legacy;
 mod page;
+mod problem;
 mod runner;
 mod token;
 

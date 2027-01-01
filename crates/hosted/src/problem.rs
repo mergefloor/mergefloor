@@ -7,10 +7,11 @@ use axum::{
     http::StatusCode,
     response::{Html, IntoResponse, Response},
 };
+use mergefloor_core::error::{FAILED, Failure, Kind};
 use mergefloor_github::Error;
 use serde_json::json;
 use uuid::Uuid;
-use worker::console_error;
+use worker::{console_error, console_warn};
 
 const PAGE: &str = include_str!("../pages/problem.html");
 
@@ -27,6 +28,17 @@ pub enum Problem {
     Failed(String),
 }
 
+/// Writes a failure to the log with a new code.
+pub fn log(kind: Kind, reason: String) -> Failure {
+    let failure = Failure::new(Uuid::new_v4().simple().to_string()[..8].into(), kind, reason);
+    if kind == Kind::Refused {
+        console_warn!("{}", json!(failure));
+    } else {
+        console_error!("{}", json!(failure));
+    }
+    failure
+}
+
 impl Problem {
     pub fn failed(reason: impl Display) -> Self {
         let reason = reason.to_string();
@@ -39,27 +51,26 @@ impl Problem {
 
     /// The status and the text for the person. The log gets the same code with the reason, so both can be matched.
     fn report(self) -> (StatusCode, &'static str, String) {
-        let code = &Uuid::new_v4().simple().to_string()[..8];
+        let refused;
+        let failed = format!("{FAILED} Try again in a minute. If it stays, send us the code.");
         let (status, kind, text, reason) = match self {
-            Self::Refused(status, text) => return (status, "refused", text),
+            Self::Refused(status, text) => {
+                refused = text;
+                (status, Kind::Refused, refused.as_str(), refused.clone())
+            }
             Self::GitHub(reason) => {
-                (StatusCode::BAD_GATEWAY, "github", "GitHub does not answer now. Try again in a minute.", reason)
+                (StatusCode::BAD_GATEWAY, Kind::GitHub, "GitHub does not answer now. Try again in a minute.", reason)
             }
             Self::FreeLimit(reason) => (
                 StatusCode::SERVICE_UNAVAILABLE,
-                "limit",
+                Kind::FreeLimit,
                 "MergeFloor used its free limit for today. It works again at 00:00 UTC.",
                 reason,
             ),
-            Self::Failed(reason) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "error",
-                "Something failed here. Try again in a minute. If it stays, send us the code.",
-                reason,
-            ),
+            Self::Failed(reason) => (StatusCode::INTERNAL_SERVER_ERROR, Kind::Failed, failed.as_str(), reason),
         };
-        console_error!("{}", json!({ "event": "request_failed", "code": code, "kind": kind, "reason": reason }));
-        (status, kind, format!("{text} Code: {code}"))
+        let failure = log(kind, reason);
+        (status, failure.kind, failure.tell(text))
     }
 
     /// The answer for a program.
