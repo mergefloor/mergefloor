@@ -99,6 +99,17 @@ fn an_inspection_that_finds_nothing_new_makes_no_write() {
 }
 
 #[test]
+fn a_late_inspection_does_not_change_a_closed_pr() {
+    let mut store = store(&["a/b"]);
+    store.save_prs("a/b", vec![merged(1, NOW)], NOW);
+    store.take_writes();
+    // The inspection was asked before the list read that closed the pull request.
+    store.entries_mut().save_inspections(vec![inspection(1, "PENDING", NOW + 1)], NOW + 1);
+    assert_eq!(store.read(0, |_| true).prs[0].pr.ci, None);
+    assert!(store.take_writes().is_empty());
+}
+
+#[test]
 fn the_wait_starts_at_the_last_activity_and_then_at_each_move() {
     let mut store = store(&["a/b"]);
     store.save_prs("a/b", vec![fetched(1, NOW - HOUR)], NOW);
