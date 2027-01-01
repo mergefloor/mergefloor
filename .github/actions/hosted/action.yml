@@ -17,5 +17,6 @@ runs:
     - run: pnpm install --frozen-lockfile
       working-directory: crates/hosted
       shell: bash
-    - run: command -v worker-build || cargo install worker-build --version 0.9.0 --locked
+    # Keep this version equal to the version of `worker` in Cargo.lock. Cargo does nothing when it is installed.
+    - run: cargo install worker-build --version 0.10.0 --locked
       shell: bash
